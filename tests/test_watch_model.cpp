@@ -6,6 +6,7 @@
 
 #include <QAbstractItemModelTester>
 #include <QAction>
+#include <QComboBox>
 #include <QLineEdit>
 #include <QPlainTextEdit>
 #include <QSignalSpy>
@@ -290,6 +291,10 @@ void TestWatchModel::windowShowsAndWritesValues()
     trigger("Add");
     QCOMPARE(watch->model()->rowCount(), 1);
 
+    // The mock probe is last, after any probe plugged into this computer.
+    auto *probes = window.findChild<QComboBox *>("probe");
+    QTest::qWait(300); // the search for probes runs in the background
+    probes->setCurrentIndex(probes->count() - 1);
     trigger("Connect");
     const auto cell = [&] { return watch->model()->index(0, WatchTreeModel::ValueColumn); };
     QTRY_COMPARE(cell().data().toString(), "18"); // the initial value in the file

@@ -1,5 +1,7 @@
 #include "ui/MainWindow.h"
 
+#include "core/CmsisDapProbe.h"
+#include "core/CortexMRegisters.h"
 #include "core/MockProbe.h"
 #include "ui/SymbolListModel.h"
 #include "ui/Theme.h"
@@ -20,10 +22,14 @@
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QSignalBlocker>
 #include <QSortFilterProxyModel>
 #include <QStatusBar>
 #include <QTime>
 #include <QToolBar>
+#include <QToolButton>
+
+#include <algorithm>
 
 namespace {
 
@@ -37,6 +43,37 @@ QIcon icon(const char *name)
 QString hexAddress(quint32 address)
 {
     return QStringLiteral("0x%1").arg(address, 8, 16, QLatin1Char('0'));
+}
+
+QString probeName(const ProbeInfo &probe)
+{
+    const QString name = QString::fromStdString(probe.product);
+    return QStringLiteral("%1 [%2:%3]")
+        .arg(name.isEmpty() ? QStringLiteral("CMSIS-DAP") : name)
+        .arg(probe.vendorId, 4, 16, QLatin1Char('0'))
+        .arg(probe.productId, 4, 16, QLatin1Char('0'));
+}
+
+QString coreName(quint32 cpuid)
+{
+    switch (cortexm::cpuid::partNumber(cpuid)) {
+    case 0xC20:
+        return QStringLiteral("Cortex-M0");
+    case 0xC60:
+        return QStringLiteral("Cortex-M0+");
+    case 0xC23:
+        return QStringLiteral("Cortex-M3");
+    case 0xC24:
+        return QStringLiteral("Cortex-M4");
+    case 0xC27:
+        return QStringLiteral("Cortex-M7");
+    case 0xD20:
+        return QStringLiteral("Cortex-M23");
+    case 0xD21:
+        return QStringLiteral("Cortex-M33");
+    default:
+        return QStringLiteral("CPUID %1").arg(hexAddress(cpuid));
+    }
 }
 
 // Lets the mock probe change plain numbers, so that the live view has something
@@ -180,7 +217,27 @@ void MainWindow::createSettingsDock()
 
     auto *connectionGroup = new QGroupBox(tr("Connection"));
     m_probeBox = new QComboBox;
-    m_probeBox->addItem(tr("Mock probe (no hardware)"));
+    m_probeBox->setObjectName(QStringLiteral("probe"));
+    // A long probe name must not make the panel wider.
+    m_probeBox->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    connect(m_probeBox, &QComboBox::currentIndexChanged, this, &MainWindow::updateControls);
+    m_findButton = new QToolButton;
+    m_findButton->setIcon(icon("reload"));
+    m_findButton->setToolTip(tr("Search for probes again"));
+    connect(m_findButton, &QToolButton::clicked, this,
+            [this] { QMetaObject::invokeMethod(m_worker, &PollingWorker::findProbes); });
+    auto *probeRow = new QHBoxLayout;
+    probeRow->addWidget(m_probeBox, 1);
+    probeRow->addWidget(m_findButton);
+
+    m_speedBox = new QComboBox;
+    for (const int kilohertz : {100, 500, 1000, 2000, 4000, 8000, 10000}) {
+        m_speedBox->addItem(kilohertz < 1000 ? tr("%1 kHz").arg(kilohertz)
+                                             : tr("%1 MHz").arg(kilohertz / 1000),
+                            kilohertz * 1000);
+    }
+    m_speedBox->setCurrentIndex(3);
+    m_speedBox->setToolTip(tr("SWD clock. Choose a lower one for long wires."));
     m_rateBox = new QComboBox;
     for (const int rate : {5, 10, 20, 50}) {
         m_rateBox->addItem(tr("%1 Hz").arg(rate), rate);
@@ -193,7 +250,8 @@ void MainWindow::createSettingsDock()
         });
     });
     auto *connectionLayout = new QFormLayout(connectionGroup);
-    connectionLayout->addRow(tr("Probe"), m_probeBox);
+    connectionLayout->addRow(tr("Probe"), probeRow);
+    connectionLayout->addRow(tr("Speed"), m_speedBox);
     connectionLayout->addRow(tr("Sampling"), m_rateBox);
 
     auto *variablesGroup = new QGroupBox(tr("Variables"));
@@ -294,14 +352,20 @@ void MainWindow::startWorker()
     connect(&m_workerThread, &QThread::finished, m_worker, &QObject::deleteLater);
     connect(m_worker, &PollingWorker::stateChanged, this, &MainWindow::showState);
     connect(m_worker, &PollingWorker::snapshotReady, this, &MainWindow::showSnapshot);
-    connect(m_worker, &PollingWorker::connectFailed, this, [this] {
-        log(LogLevel::Error, tr("Cannot connect to the probe."));
+    connect(m_worker, &PollingWorker::probesFound, this, &MainWindow::showProbes);
+    connect(m_worker, &PollingWorker::connectFailed, this, &MainWindow::showConnectError);
+    connect(m_worker, &PollingWorker::targetFound, this, [this](quint32 idcode, quint32 cpuid) {
+        log(LogLevel::Info, idcode ? tr("Target: %1, SWD IDCODE %2.")
+                                         .arg(coreName(cpuid), hexAddress(idcode))
+                                   : tr("Target: %1.").arg(coreName(cpuid)));
     });
     connect(m_worker, &PollingWorker::writeFailed, this, [this](quint32 address) {
         log(LogLevel::Error, tr("Writing to %1 failed.").arg(hexAddress(address)));
     });
     m_workerThread.setObjectName(QStringLiteral("polling"));
     m_workerThread.start();
+    showProbes({});
+    QMetaObject::invokeMethod(m_worker, &PollingWorker::findProbes);
 }
 
 void MainWindow::chooseElf()
@@ -345,7 +409,7 @@ void MainWindow::showSymbols(const std::shared_ptr<const ElfSymbols> &symbols, b
     }
 
     // The mock probe takes its memory from the file.
-    if (m_state != PollingWorker::State::Disconnected) {
+    if (isMockSelected() && m_state != PollingWorker::State::Disconnected) {
         connectProbe();
     }
 }
@@ -388,8 +452,72 @@ void MainWindow::addSelectedVariables()
     }
 }
 
+bool MainWindow::isMockSelected() const
+{
+    return m_probeBox->currentIndex() >= static_cast<int>(m_probes.size());
+}
+
+void MainWindow::showProbes(const std::vector<ProbeInfo> &probes)
+{
+    if (m_state != PollingWorker::State::Disconnected) {
+        return; // the list belongs to the connected probe
+    }
+    // Keep the choice of the user; otherwise prefer real hardware.
+    const bool hadProbe = !m_probes.empty();
+    const QString previous = m_probeBox->currentText();
+    m_probes = probes;
+    {
+        const QSignalBlocker blocker(m_probeBox);
+        m_probeBox->clear();
+        for (const ProbeInfo &probe : m_probes) {
+            const QString name = probeName(probe);
+            const QString serial = QString::fromStdString(probe.serial);
+            m_probeBox->addItem(name);
+            m_probeBox->setItemData(m_probeBox->count() - 1,
+                                    serial.isEmpty() ? name
+                                                     : tr("%1, serial number %2").arg(name, serial),
+                                    Qt::ToolTipRole);
+            if (!hadProbe) {
+                log(LogLevel::Info, tr("Found probe: %1").arg(name));
+            }
+        }
+        m_probeBox->addItem(tr("Mock probe (no hardware)"));
+        m_probeBox->setCurrentIndex(hadProbe ? std::max(m_probeBox->findText(previous), 0) : 0);
+    }
+    updateControls();
+}
+
+void MainWindow::showConnectError(ProbeStatus status)
+{
+    QString text;
+    switch (status) {
+    case ProbeStatus::NoTarget:
+        text = tr("No target answers. Check its power, the SWDIO, SWCLK and GND wires, or choose "
+                  "a lower speed.");
+        break;
+    case ProbeStatus::TargetError:
+        text = tr("A target answers, but its debug port does not start. Try a lower speed.");
+        break;
+    default:
+        text = tr("The probe cannot be opened. It may be unplugged or used by another program.");
+#ifdef Q_OS_LINUX
+        text += QLatin1Char(' ')
+            + tr("On Linux, access needs the udev rule from packaging/linux.");
+#endif
+        break;
+    }
+    log(LogLevel::Error, text);
+}
+
 ProbeFactory MainWindow::probeFactory() const
 {
+    if (!isMockSelected()) {
+        const ProbeInfo probe = m_probes.at(m_probeBox->currentIndex());
+        const quint32 clock = m_speedBox->currentData().toUInt();
+        return [probe, clock]() -> std::unique_ptr<IProbe> {
+            return std::make_unique<CmsisDapProbe>(createTransport(probe), clock);
+        };
+    }
     // The factory runs in the worker thread, so it holds what it needs.
     return [symbols = m_symbols]() -> std::unique_ptr<IProbe> {
         return symbols ? std::make_unique<MockProbe>(symbols->memoryRegions(),
@@ -438,11 +566,18 @@ void MainWindow::showState(PollingWorker::State state)
             text + QLatin1Char('.'));
     }
 
-    const bool connected = state == PollingWorker::State::Connected;
-    m_connectAction->setEnabled(state == PollingWorker::State::Disconnected);
-    m_disconnectAction->setEnabled(state != PollingWorker::State::Disconnected);
-    m_probeBox->setEnabled(state == PollingWorker::State::Disconnected);
-    m_watchModel->setLive(connected && !m_pauseAction->isChecked());
+    m_watchModel->setLive(state == PollingWorker::State::Connected && !m_pauseAction->isChecked());
+    updateControls();
+}
+
+void MainWindow::updateControls()
+{
+    const bool disconnected = m_state == PollingWorker::State::Disconnected;
+    m_connectAction->setEnabled(disconnected);
+    m_disconnectAction->setEnabled(!disconnected);
+    m_probeBox->setEnabled(disconnected);
+    m_findButton->setEnabled(disconnected);
+    m_speedBox->setEnabled(disconnected && !isMockSelected());
 }
 
 void MainWindow::showSnapshot(const Snapshot &snapshot)

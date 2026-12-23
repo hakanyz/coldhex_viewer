@@ -12,6 +12,7 @@ class QLabel;
 class QLineEdit;
 class QPlainTextEdit;
 class QSortFilterProxyModel;
+class QToolButton;
 class QTreeView;
 class SymbolListModel;
 class WatchTreeModel;
@@ -47,6 +48,10 @@ private:
     void showSnapshot(const Snapshot &snapshot);
     void updateReads();
     void updateRate();
+    void showProbes(const std::vector<ProbeInfo> &probes);
+    void showConnectError(ProbeStatus status);
+    void updateControls();
+    bool isMockSelected() const;
     ProbeFactory probeFactory() const;
 
     void log(LogLevel level, const QString &text);
@@ -57,6 +62,7 @@ private:
     QThread m_workerThread;
     PollingWorker *m_worker = nullptr; // lives in m_workerThread
     PollingWorker::State m_state = PollingWorker::State::Disconnected;
+    std::vector<ProbeInfo> m_probes; // first entries of m_probeBox; the mock probe is last
     int m_valueCount = 0;
     int m_snapshotCount = 0; // since the last updateRate()
     QTimer m_rateTimer;
@@ -76,6 +82,8 @@ private:
     QLineEdit *m_elfPath = nullptr;
     QLabel *m_elfInfo = nullptr;
     QComboBox *m_probeBox = nullptr;
+    QToolButton *m_findButton = nullptr;
+    QComboBox *m_speedBox = nullptr;
     QComboBox *m_rateBox = nullptr;
     QTreeView *m_symbolView = nullptr;
     WatchView *m_watchView = nullptr;

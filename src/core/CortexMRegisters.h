@@ -7,6 +7,17 @@
 // same on every Cortex-M3/M4/M7, whoever makes the chip.
 namespace cortexm {
 
+// Tells which core the target has.
+namespace cpuid {
+inline constexpr std::uint32_t Address = 0xE000ED00;
+inline constexpr std::uint32_t CortexM4 = 0x410FC241;
+
+constexpr std::uint32_t partNumber(std::uint32_t value)
+{
+    return (value >> 4) & 0xFFF;
+}
+} // namespace cpuid
+
 // Debug Halting Control and Status Register.
 namespace dhcsr {
 inline constexpr std::uint32_t Address = 0xE000EDF0;

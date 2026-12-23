@@ -14,6 +14,8 @@ function(coldhex_add_test name)
     add_test(NAME ${name} COMMAND ${name})
 endfunction()
 
+coldhex_add_test(test_cmsis_dap coldhex_ui)
+target_sources(test_cmsis_dap PRIVATE FakeDap.cpp FakeDap.h)
 coldhex_add_test(test_elf_parser)
 coldhex_add_test(test_mock_probe)
 coldhex_add_test(test_values)
