@@ -105,7 +105,7 @@ void WatchView::setWatchModel(WatchTreeModel *model)
 {
     m_watchModel = model;
     setModel(model);
-    const int widths[] = {290, 210, 170, 120, 80};
+    const int widths[] = {290, 210, 170, 120, 80, 60};
     for (int column = 0; column < WatchTreeModel::ColumnCount; ++column) {
         header()->resizeSection(column, widths[column]);
     }

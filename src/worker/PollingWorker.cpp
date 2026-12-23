@@ -14,6 +14,7 @@ PollingWorker::PollingWorker(QObject *parent)
     : QObject(parent)
     , m_timer(this)
 {
+    m_clock.start();
     m_timer.setTimerType(Qt::PreciseTimer);
     connect(&m_timer, &QTimer::timeout, this, &PollingWorker::poll);
 }
@@ -93,11 +94,14 @@ void PollingWorker::poll()
     // noticed.
     const bool idle = m_paused || m_blocks.empty();
     Snapshot snapshot;
+    const qint64 before = m_clock.nsecsElapsed();
     const ProbeStatus status
         = readBlocks(snapshot, idle ? std::vector<MemoryRange>{{cortexm::dhcsr::Address, 4}}
                                     : m_blocks);
+    // The values are from some moment between request and answer.
+    const double time = static_cast<double>(before + m_clock.nsecsElapsed()) / 2e9;
     if (!handleLinkLoss(status) && !idle) {
-        emit snapshotReady(snapshot);
+        emit snapshotReady(snapshot, time);
     }
 }
 

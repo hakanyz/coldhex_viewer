@@ -7,6 +7,7 @@
 #include <QMainWindow>
 #include <QThread>
 
+class PlotPanel;
 class QComboBox;
 class QLabel;
 class QLineEdit;
@@ -45,7 +46,8 @@ private:
 
     void connectProbe();
     void showState(PollingWorker::State state);
-    void showSnapshot(const Snapshot &snapshot);
+    void showSnapshot(const Snapshot &snapshot, double time);
+    void togglePlots();
     void updateReads();
     void updateRate();
     void showProbes(const std::vector<ProbeInfo> &probes);
@@ -78,6 +80,7 @@ private:
     QAction *m_pauseAction = nullptr;
     QAction *m_addAction = nullptr;
     QAction *m_removeAction = nullptr;
+    QAction *m_plotAction = nullptr;
 
     QLineEdit *m_elfPath = nullptr;
     QLabel *m_elfInfo = nullptr;
@@ -87,6 +90,7 @@ private:
     QComboBox *m_rateBox = nullptr;
     QTreeView *m_symbolView = nullptr;
     WatchView *m_watchView = nullptr;
+    PlotPanel *m_plotPanel = nullptr;
     QPlainTextEdit *m_console = nullptr;
     QLabel *m_stateLabel = nullptr;
     QLabel *m_rateLabel = nullptr;

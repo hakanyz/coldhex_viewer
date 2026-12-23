@@ -183,6 +183,26 @@ std::string formatValue(const TypeInfo &type, const VariableNode &node,
     return number;
 }
 
+bool isNumeric(const TypeInfo &type)
+{
+    return isEditable(type) && type.kind != TypeKind::Pointer;
+}
+
+std::optional<double> numericValue(const TypeInfo &type, const VariableNode &node,
+                                   std::span<const std::uint8_t> bytes)
+{
+    if (!isNumeric(type) || bytes.size() < valueSize(type, node)) {
+        return std::nullopt;
+    }
+    const std::uint32_t bits = bitCount(type, node);
+    const std::uint64_t raw = extractBits(bytes, node.bitOffset, bits);
+    if (type.kind == TypeKind::Float) {
+        return type.size == 4 ? std::bit_cast<float>(static_cast<std::uint32_t>(raw))
+                              : std::bit_cast<double>(raw);
+    }
+    return isSigned(type) ? static_cast<double>(signExtend(raw, bits)) : static_cast<double>(raw);
+}
+
 std::optional<ValueWrite> parseValue(const TypeInfo &type, const VariableNode &node,
                                      std::string_view text)
 {

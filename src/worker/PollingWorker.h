@@ -5,6 +5,7 @@
 #include "core/ProbeList.h"
 #include "core/ValueFormat.h"
 
+#include <QElapsedTimer>
 #include <QObject>
 #include <QTimer>
 
@@ -49,7 +50,8 @@ signals:
     void connectFailed(ProbeStatus status);
     // After connecting. `idcode` is 0 for a probe without debug port.
     void targetFound(quint32 idcode, quint32 cpuid);
-    void snapshotReady(const Snapshot &snapshot);
+    // `time` is in seconds since the worker was created.
+    void snapshotReady(const Snapshot &snapshot, double time);
     void writeFailed(quint32 address, ProbeStatus status);
 
 private:
@@ -64,6 +66,7 @@ private:
     std::unique_ptr<IProbe> m_probe;
     std::vector<MemoryRange> m_blocks;
     QTimer m_timer;
+    QElapsedTimer m_clock;
     int m_interval = 50;
     bool m_paused = false;
     State m_state = State::Disconnected;

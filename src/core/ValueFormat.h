@@ -30,6 +30,11 @@ std::uint32_t valueSize(const TypeInfo &type, const VariableNode &node);
 std::string formatValue(const TypeInfo &type, const VariableNode &node,
                         std::span<const std::uint8_t> bytes, NumberFormat format);
 
+// The value as a number for a graph. Nothing for pointers and unknown types.
+std::optional<double> numericValue(const TypeInfo &type, const VariableNode &node,
+                                   std::span<const std::uint8_t> bytes);
+bool isNumeric(const TypeInfo &type);
+
 // Accepts decimal, 0x and 0b numbers, enumerator names, and true/false.
 // Returns nothing if the text is not a value of this type or does not fit.
 std::optional<ValueWrite> parseValue(const TypeInfo &type, const VariableNode &node,

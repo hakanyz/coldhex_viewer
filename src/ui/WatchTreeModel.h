@@ -4,6 +4,8 @@
 #include "core/ElfSymbols.h"
 #include "core/ValueFormat.h"
 
+#include "ui/PlotData.h"
+
 #include <QAbstractItemModel>
 #include <QElapsedTimer>
 #include <QTimer>
@@ -19,7 +21,7 @@ class WatchTreeModel : public QAbstractItemModel
     Q_OBJECT
 
 public:
-    enum Column { NameColumn, ValueColumn, TypeColumn, AddressColumn, FormatColumn, ColumnCount };
+    enum Column { NameColumn, ValueColumn, TypeColumn, AddressColumn, FormatColumn, PlotColumn, ColumnCount };
 
     explicit WatchTreeModel(QObject *parent = nullptr);
     ~WatchTreeModel() override;
@@ -35,9 +37,18 @@ public:
     // Removes the variables that contain these rows.
     void removeVariables(const QModelIndexList &indexes);
 
-    // Tells which rows are on screen; returns the memory needed to update them.
+    // Tells which rows are on screen; returns the memory needed to update them
+    // and the plotted rows.
     std::vector<MemoryRange> setVisibleRows(const QModelIndexList &rows);
+    int visibleValueCount() const { return static_cast<int>(m_visible.size()); }
     void applySnapshot(const std::vector<MemoryBlock> &blocks);
+
+    // Rows checked in the Plot column, also if they are not on screen.
+    std::vector<PlotSeries> plottedSeries() const;
+    std::vector<PlotSample> plotSamples(const std::vector<MemoryBlock> &blocks) const;
+    bool isPlottable(const QModelIndex &index) const;
+    void setPlotted(const QModelIndex &index, bool plotted);
+
     // While not live, values are shown as outdated and cannot be edited.
     void setLive(bool live);
 
@@ -60,6 +71,7 @@ public:
 signals:
     void writeRequested(const ValueWrite &write);
     void inputRejected(const QString &text, const QString &typeName);
+    void plotsChanged();
 
 private:
     struct Item;
@@ -72,7 +84,10 @@ private:
     bool isLeaf(const Item &item) const;
     QString valueText(const Item &item) const;
     void resolve(Item &root, const Variable *variable);
-    void copyFormats(const Item &from, Item &to) const;
+    void copyState(const Item &from, Item &to) const;
+    void collectPlotted();
+    void collectPlotted(Item &item);
+    QString plotName(const Item &item) const;
     void applyFormat(Item &item, NumberFormat format);
     void expireHighlights();
 
@@ -80,6 +95,8 @@ private:
     std::vector<std::unique_ptr<Item>> m_roots;
     std::vector<Item *> m_visible;
     std::vector<Item *> m_highlighted;
+    std::vector<Item *> m_plotted;
+    int m_nextPlotId = 0;
     QElapsedTimer m_clock;
     QTimer m_highlightTimer;
     bool m_live = false;

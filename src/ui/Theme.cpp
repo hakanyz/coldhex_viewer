@@ -6,6 +6,16 @@
 #include <QPalette>
 #include <QStyleFactory>
 
+const std::vector<QColor> &theme::plotColors()
+{
+    static const std::vector<QColor> colors{
+        QColor(0x4F, 0xA3, 0xE0), QColor(0xF2, 0xA9, 0x00), QColor(0x5C, 0xC9, 0x8A),
+        QColor(0xD7, 0x7B, 0xE0), QColor(0xE5, 0x64, 0x5A), QColor(0x4D, 0xD0, 0xD0),
+        QColor(0xC9, 0xD1, 0x4F), QColor(0xA0, 0x8C, 0xF0),
+    };
+    return colors;
+}
+
 const QFont &theme::fixedFont()
 {
     static const QFont font = [] {
