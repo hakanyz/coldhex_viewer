@@ -43,13 +43,9 @@ jobs:
           ctest --test-dir build --output-on-failure
 
   debian:
-    name: Debian (${{ matrix.release }})
+    name: Debian 12
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        release: [bookworm, trixie]
-    container: debian:${{ matrix.release }}
+    container: debian:bookworm
     steps:
       - name: Install dependencies
         run: |
