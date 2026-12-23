@@ -40,6 +40,9 @@ struct WatchTreeModel::Item
     std::vector<std::uint8_t> bytes{}; // latest value, empty if none
     bool failed = false;               // the address could not be read
     qint64 changedAt = -1;             // -1: not highlighted
+
+    int plotId = -1; // -1: not plotted
+    int plotColor = 0;
 };
 
 WatchTreeModel::WatchTreeModel(QObject *parent)
@@ -78,10 +81,12 @@ void WatchTreeModel::setSymbols(std::shared_ptr<const ElfSymbols> symbols)
         root->function = old->function;
         root->file = old->file;
         resolve(*root, match);
-        copyFormats(*old, *root);
+        copyState(*old, *root);
         m_roots.push_back(std::move(root));
     }
+    collectPlotted();
     endResetModel();
+    emit plotsChanged();
 }
 
 void WatchTreeModel::clear()
@@ -90,7 +95,9 @@ void WatchTreeModel::clear()
     m_visible.clear();
     m_highlighted.clear();
     m_roots.clear();
+    m_plotted.clear();
     endResetModel();
+    emit plotsChanged();
 }
 
 void WatchTreeModel::resolve(Item &root, const Variable *variable)
@@ -105,9 +112,11 @@ void WatchTreeModel::resolve(Item &root, const Variable *variable)
     }
 }
 
-void WatchTreeModel::copyFormats(const Item &from, Item &to) const
+void WatchTreeModel::copyState(const Item &from, Item &to) const
 {
     to.format = from.format;
+    to.plotId = from.plotId;
+    to.plotColor = from.plotColor;
     if (!from.hasChildren || !to.resolved) {
         return;
     }
@@ -116,7 +125,7 @@ void WatchTreeModel::copyFormats(const Item &from, Item &to) const
         for (const std::unique_ptr<Item> &match : to.children) {
             if (match->node.name == child->node.name && match->isGroup == child->isGroup
                 && match->firstElement == child->firstElement) {
-                copyFormats(*child, *match);
+                copyState(*child, *match);
                 break;
             }
         }
@@ -164,12 +173,15 @@ void WatchTreeModel::removeVariables(const QModelIndexList &indexes)
         // rows again after every change.
         m_visible.clear();
         m_highlighted.clear();
+        m_plotted.clear();
         m_roots.erase(m_roots.begin() + row);
         for (std::size_t i = row; i < m_roots.size(); ++i) {
             m_roots[i]->row = static_cast<int>(i);
         }
         endRemoveRows();
     }
+    collectPlotted();
+    emit plotsChanged();
 }
 
 std::vector<MemoryRange> WatchTreeModel::setVisibleRows(const QModelIndexList &rows)
@@ -182,6 +194,9 @@ std::vector<MemoryRange> WatchTreeModel::setVisibleRows(const QModelIndexList &r
             m_visible.push_back(item);
             ranges.push_back({item->node.address, valueSize(typeOf(*item), item->node)});
         }
+    }
+    for (const Item *item : m_plotted) {
+        ranges.push_back({item->node.address, valueSize(typeOf(*item), item->node)});
     }
     return ranges;
 }
@@ -218,6 +233,96 @@ void WatchTreeModel::applySnapshot(const std::vector<MemoryBlock> &blocks)
     if (!m_highlighted.empty() && !m_highlightTimer.isActive()) {
         m_highlightTimer.start();
     }
+}
+
+void WatchTreeModel::collectPlotted()
+{
+    m_plotted.clear();
+    for (const std::unique_ptr<Item> &root : m_roots) {
+        collectPlotted(*root);
+    }
+}
+
+void WatchTreeModel::collectPlotted(Item &item)
+{
+    // After a rebuild the type may be a different one.
+    if (item.plotId >= 0 && isLeaf(item) && isNumeric(typeOf(item))) {
+        m_plotted.push_back(&item);
+    }
+    for (const std::unique_ptr<Item> &child : item.children) {
+        collectPlotted(*child);
+    }
+}
+
+bool WatchTreeModel::isPlottable(const QModelIndex &index) const
+{
+    const Item *item = itemAt(index);
+    return item && isLeaf(*item) && isNumeric(typeOf(*item));
+}
+
+void WatchTreeModel::setPlotted(const QModelIndex &index, bool plotted)
+{
+    Item *item = itemAt(index);
+    if (!isPlottable(index) || plotted == (item->plotId >= 0)) {
+        return;
+    }
+    item->plotId = -1;
+    if (plotted) {
+        // The first color that is free, or the least used one.
+        std::vector<int> used(theme::plotColors().size(), 0);
+        for (const Item *other : m_plotted) {
+            ++used[other->plotColor];
+        }
+        item->plotColor
+            = static_cast<int>(std::min_element(used.begin(), used.end()) - used.begin());
+        item->plotId = m_nextPlotId++;
+    }
+    collectPlotted();
+    const QModelIndex changed = indexOf(*item, PlotColumn);
+    emit dataChanged(changed, changed);
+    emit plotsChanged();
+}
+
+QString WatchTreeModel::plotName(const Item &item) const
+{
+    QString name;
+    for (const Item *part = &item; part; part = part->parent) {
+        if (part->isGroup) {
+            continue;
+        }
+        const bool needsDot = !name.isEmpty() && !name.startsWith(QLatin1Char('['));
+        name.prepend(fromStd(part->node.name) + (needsDot ? QStringLiteral(".") : QString()));
+    }
+    return name;
+}
+
+std::vector<PlotSeries> WatchTreeModel::plottedSeries() const
+{
+    std::vector<PlotSeries> series;
+    for (const Item *item : m_plotted) {
+        series.push_back({item->plotId, plotName(*item), theme::plotColors().at(item->plotColor)});
+    }
+    return series;
+}
+
+std::vector<PlotSample> WatchTreeModel::plotSamples(const std::vector<MemoryBlock> &blocks) const
+{
+    std::vector<PlotSample> samples;
+    for (const Item *item : m_plotted) {
+        const std::uint32_t size = valueSize(typeOf(*item), item->node);
+        std::uint32_t offset = 0;
+        const MemoryBlock *block = findBlock(blocks, {item->node.address, size}, offset);
+        if (!block) {
+            continue; // not part of the snapshot yet
+        }
+        PlotSample sample{.seriesId = item->plotId};
+        if (block->status == ProbeStatus::Ok) {
+            const auto bytes = std::span(block->bytes).subspan(offset, size);
+            sample.value = numericValue(typeOf(*item), item->node, bytes).value_or(sample.value);
+        }
+        samples.push_back(sample);
+    }
+    return samples;
 }
 
 void WatchTreeModel::expireHighlights()
@@ -410,6 +515,8 @@ QVariant WatchTreeModel::headerData(int section, Qt::Orientation orientation, in
         return tr("Address");
     case FormatColumn:
         return tr("Format");
+    case PlotColumn:
+        return tr("Plot");
     default:
         return {};
     }
@@ -491,6 +598,15 @@ QVariant WatchTreeModel::data(const QModelIndex &index, int role) const
             return bracket < 0 ? text : text.left(bracket);
         }
         return {};
+    case Qt::CheckStateRole:
+        if (index.column() == PlotColumn && isPlottable(index)) {
+            return item.plotId >= 0 ? Qt::Checked : Qt::Unchecked;
+        }
+        return {};
+    case Qt::DecorationRole:
+        return index.column() == PlotColumn && item.plotId >= 0
+            ? QVariant(theme::plotColors().at(item.plotColor))
+            : QVariant();
     case Qt::ForegroundRole:
         if (index.column() == AddressColumn) {
             return theme::DimText;
@@ -532,6 +648,9 @@ Qt::ItemFlags WatchTreeModel::flags(const QModelIndex &index) const
     if (!isLeaf(item)) {
         return result;
     }
+    if (index.column() == PlotColumn) {
+        return isPlottable(index) ? result | Qt::ItemIsUserCheckable : result;
+    }
     const bool editable = index.column() == FormatColumn
         || (index.column() == ValueColumn && m_live && item.writable && !item.bytes.empty()
             && isEditable(typeOf(item)));
@@ -540,6 +659,10 @@ Qt::ItemFlags WatchTreeModel::flags(const QModelIndex &index) const
 
 bool WatchTreeModel::setData(const QModelIndex &index, const QVariant &value, int role)
 {
+    if (role == Qt::CheckStateRole && index.column() == PlotColumn && isPlottable(index)) {
+        setPlotted(index, value.toInt() == Qt::Checked);
+        return true;
+    }
     if (role != Qt::EditRole || !(flags(index) & Qt::ItemIsEditable)) {
         return false;
     }

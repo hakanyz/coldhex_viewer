@@ -43,6 +43,12 @@ target_link_libraries(coldhex_core
 add_library(coldhex_ui STATIC
     ui/MainWindow.cpp
     ui/MainWindow.h
+    ui/PlotData.cpp
+    ui/PlotData.h
+    ui/PlotPanel.cpp
+    ui/PlotPanel.h
+    ui/PlotView.cpp
+    ui/PlotView.h
     ui/SymbolListModel.cpp
     ui/SymbolListModel.h
     ui/Theme.cpp

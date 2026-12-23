@@ -4,6 +4,8 @@
 #include <QColor>
 #include <QFont>
 
+#include <vector>
+
 class QApplication;
 
 // Colors that code needs; everything else is in resources/style.qss.
@@ -17,6 +19,9 @@ inline constexpr QColor Good(0x5C, 0xC9, 0x8A);
 inline constexpr QColor Info(0x4F, 0xA3, 0xE0);
 inline constexpr QColor Warning(0xF2, 0xA9, 0x00);
 inline constexpr QColor Error(0xE5, 0x64, 0x5A);
+
+// Easy to tell apart on the dark background.
+const std::vector<QColor> &plotColors();
 
 const QFont &fixedFont();
 void apply(QApplication &application);

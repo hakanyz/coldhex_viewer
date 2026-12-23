@@ -11,6 +11,9 @@ QToolBar::separator { background: #3C3F41; width: 1px; margin: 6px 8px; }
 QToolButton { border: 1px solid transparent; border-radius: 4px; padding: 4px 10px; }
 QToolButton:hover { background: #3B3E43; }
 QToolButton:checked { background: #3B3E43; border-color: #F2A900; }
+QGroupBox QToolButton { border-color: #4A4D52; padding: 4px 10px; }
+QGroupBox QToolButton:checked { border-color: #5CC98A; }
+QSplitter::handle { background: #202124; }
 QToolButton:disabled { color: #6B6E73; }
 
 QDockWidget { font-weight: bold; }
@@ -33,6 +36,9 @@ QPushButton:pressed { background: #2F4F73; }
 
 QTreeView { background: #1A1A1C; alternate-background-color: #222326; border: 1px solid #3C3F41; outline: none; }
 QTreeView::item { height: 25px; }
+QTreeView::indicator { width: 13px; height: 13px; border: 1px solid #6B6E73; border-radius: 2px; background: #2B2D30; }
+QTreeView::indicator:hover { border-color: #C8CACE; }
+QTreeView::indicator:checked { border-color: #C8CACE; image: url(:/icons/check.png); }
 QTreeView::item:selected { background: #2F4F73; color: #FFFFFF; }
 QTreeView QLineEdit, QTreeView QComboBox { padding: 0 4px; border-color: #4FA3E0; }
 QHeaderView::section { background: #2B2D30; border: none; border-right: 1px solid #3C3F41; border-bottom: 1px solid #3C3F41; padding: 5px 7px; font-weight: bold; }

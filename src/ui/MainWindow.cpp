@@ -3,6 +3,7 @@
 #include "core/CmsisDapProbe.h"
 #include "core/CortexMRegisters.h"
 #include "core/MockProbe.h"
+#include "ui/PlotPanel.h"
 #include "ui/SymbolListModel.h"
 #include "ui/Theme.h"
 #include "ui/WatchTreeModel.h"
@@ -24,6 +25,7 @@
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSortFilterProxyModel>
+#include <QSplitter>
 #include <QStatusBar>
 #include <QTime>
 #include <QToolBar>
@@ -166,6 +168,10 @@ void MainWindow::createActions()
     m_removeAction->setToolTip(tr("Stop watching the selected variables"));
     m_removeAction->setEnabled(false);
 
+    m_plotAction = new QAction(icon("plot"), tr("Plot"), this);
+    m_plotAction->setToolTip(tr("Draw the selected variables over time"));
+    m_plotAction->setEnabled(false);
+
     QToolBar *bar = addToolBar(tr("Toolbar"));
     bar->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
     bar->setIconSize({20, 20});
@@ -175,7 +181,7 @@ void MainWindow::createActions()
     bar->addSeparator();
     bar->addAction(m_pauseAction);
     bar->addSeparator();
-    bar->addActions({m_addAction, m_removeAction});
+    bar->addActions({m_addAction, m_removeAction, m_plotAction});
 }
 
 void MainWindow::createMenus()
@@ -239,7 +245,7 @@ void MainWindow::createSettingsDock()
     m_speedBox->setCurrentIndex(3);
     m_speedBox->setToolTip(tr("SWD clock. Choose a lower one for long wires."));
     m_rateBox = new QComboBox;
-    for (const int rate : {5, 10, 20, 50}) {
+    for (const int rate : {5, 10, 20, 50, 100}) {
         m_rateBox->addItem(tr("%1 Hz").arg(rate), rate);
     }
     m_rateBox->setCurrentIndex(2);
@@ -314,12 +320,18 @@ void MainWindow::createCentralArea()
     m_watchView->setWatchModel(m_watchModel);
     connect(m_watchView, &WatchView::visibleRowsChanged, this, &MainWindow::updateReads);
     connect(m_removeAction, &QAction::triggered, m_watchView, &WatchView::removeSelected);
-    const auto updateRemove = [this] {
-        m_removeAction->setEnabled(m_watchView->selectionModel()->hasSelection());
+    const auto updateSelection = [this] {
+        const QModelIndexList rows = m_watchView->selectionModel()->selectedRows();
+        m_removeAction->setEnabled(!rows.isEmpty());
+        m_plotAction->setEnabled(std::any_of(rows.begin(), rows.end(), [this](const auto &row) {
+            return m_watchModel->isPlottable(row);
+        }));
     };
     connect(m_watchView->selectionModel(), &QItemSelectionModel::selectionChanged, this,
-            updateRemove);
-    connect(m_watchModel, &QAbstractItemModel::modelReset, this, updateRemove);
+            updateSelection);
+    connect(m_watchModel, &QAbstractItemModel::modelReset, this, updateSelection);
+
+    connect(m_plotAction, &QAction::triggered, this, &MainWindow::togglePlots);
 
     connect(m_watchModel, &WatchTreeModel::writeRequested, this, [this](const ValueWrite &write) {
         QMetaObject::invokeMethod(m_worker, [worker = m_worker, write] { worker->write(write); });
@@ -334,9 +346,31 @@ void MainWindow::createCentralArea()
     auto *group = new QGroupBox(tr("Live Watch"));
     auto *groupLayout = new QVBoxLayout(group);
     groupLayout->addWidget(m_watchView);
+
+    // Visible only while something is plotted.
+    m_plotPanel = new PlotPanel;
+    m_plotPanel->setObjectName(QStringLiteral("plotPanel"));
+    m_plotPanel->hide();
+    connect(m_watchModel, &WatchTreeModel::plotsChanged, this, [this] {
+        m_plotPanel->setSeries(m_watchModel->plottedSeries());
+        m_plotPanel->setVisible(!m_watchModel->plottedSeries().empty());
+        updateReads();
+    });
+    connect(m_plotPanel, &PlotPanel::exported, this, [this](const QString &path, bool success) {
+        const QString name = QDir::toNativeSeparators(path);
+        log(success ? LogLevel::Info : LogLevel::Error,
+            success ? tr("Samples written to %1.").arg(name)
+                    : tr("%1 cannot be written.").arg(name));
+    });
+
+    auto *splitter = new QSplitter(Qt::Vertical);
+    splitter->setChildrenCollapsible(false);
+    splitter->addWidget(group);
+    splitter->addWidget(m_plotPanel);
+    splitter->setSizes({500, 400});
     auto *central = new QWidget;
     auto *layout = new QVBoxLayout(central);
-    layout->addWidget(group);
+    layout->addWidget(splitter);
     setCentralWidget(central);
 
     m_stateLabel = new QLabel;
@@ -566,7 +600,11 @@ void MainWindow::showState(PollingWorker::State state)
             text + QLatin1Char('.'));
     }
 
-    m_watchModel->setLive(state == PollingWorker::State::Connected && !m_pauseAction->isChecked());
+    const bool live = state == PollingWorker::State::Connected && !m_pauseAction->isChecked();
+    if (!live) {
+        m_plotPanel->breakLines();
+    }
+    m_watchModel->setLive(live);
     updateControls();
 }
 
@@ -580,16 +618,34 @@ void MainWindow::updateControls()
     m_speedBox->setEnabled(disconnected && !isMockSelected());
 }
 
-void MainWindow::showSnapshot(const Snapshot &snapshot)
+void MainWindow::togglePlots()
+{
+    QModelIndexList rows;
+    bool allPlotted = true;
+    for (const QModelIndex &row : m_watchView->selectionModel()->selectedRows()) {
+        if (m_watchModel->isPlottable(row)) {
+            rows.append(row);
+            allPlotted = allPlotted
+                && row.siblingAtColumn(WatchTreeModel::PlotColumn).data(Qt::CheckStateRole)
+                    == Qt::Checked;
+        }
+    }
+    for (const QModelIndex &row : rows) {
+        m_watchModel->setPlotted(row, !allPlotted);
+    }
+}
+
+void MainWindow::showSnapshot(const Snapshot &snapshot, double time)
 {
     ++m_snapshotCount;
     m_watchModel->applySnapshot(snapshot);
+    m_plotPanel->addSamples(time, m_watchModel->plotSamples(snapshot));
 }
 
 void MainWindow::updateReads()
 {
     std::vector<MemoryRange> ranges = m_watchModel->setVisibleRows(m_watchView->visibleRows());
-    m_valueCount = static_cast<int>(ranges.size());
+    m_valueCount = m_watchModel->visibleValueCount();
     QMetaObject::invokeMethod(m_worker, [worker = m_worker, ranges = std::move(ranges)] {
         worker->setRanges(ranges);
     });
