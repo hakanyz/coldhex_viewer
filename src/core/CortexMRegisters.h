@@ -1,0 +1,46 @@
+#ifndef COLDHEX_CORE_CORTEXMREGISTERS_H
+#define COLDHEX_CORE_CORTEXMREGISTERS_H
+
+#include <cstdint>
+
+// Debug registers defined by the ARMv7-M architecture. The addresses are the
+// same on every Cortex-M3/M4/M7, whoever makes the chip.
+namespace cortexm {
+
+// Debug Halting Control and Status Register.
+namespace dhcsr {
+inline constexpr std::uint32_t Address = 0xE000EDF0;
+
+// A write is ignored unless its upper half-word holds this key.
+inline constexpr std::uint32_t Key = 0xA05F0000;
+inline constexpr std::uint32_t KeyMask = 0xFFFF0000;
+
+inline constexpr std::uint32_t CDebugEn = 1u << 0;
+inline constexpr std::uint32_t CHalt = 1u << 1;
+inline constexpr std::uint32_t CStep = 1u << 2;
+inline constexpr std::uint32_t CMaskInts = 1u << 3;
+
+inline constexpr std::uint32_t SRegRdy = 1u << 16;
+inline constexpr std::uint32_t SHalt = 1u << 17;
+} // namespace dhcsr
+
+// Flash Patch and Breakpoint unit.
+namespace fpb {
+inline constexpr std::uint32_t CtrlAddress = 0xE0002000;
+inline constexpr std::uint32_t Comp0Address = 0xE0002008;
+
+inline constexpr std::uint32_t CtrlEnable = 1u << 0;
+// Must be set in a write to FP_CTRL, otherwise the write is ignored.
+inline constexpr std::uint32_t CtrlKey = 1u << 1;
+
+inline constexpr std::uint32_t CompEnable = 1u << 0;
+
+constexpr std::uint32_t compAddress(std::uint32_t index)
+{
+    return Comp0Address + index * 4;
+}
+} // namespace fpb
+
+} // namespace cortexm
+
+#endif // COLDHEX_CORE_CORTEXMREGISTERS_H
