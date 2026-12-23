@@ -2,6 +2,7 @@
 #define COLDHEX_UI_WATCHTREEMODEL_H
 
 #include "core/ElfSymbols.h"
+#include "core/Expression.h"
 #include "core/ValueFormat.h"
 
 #include "ui/PlotData.h"
@@ -31,9 +32,23 @@ public:
     void setSymbols(std::shared_ptr<const ElfSymbols> symbols);
     // Forgets all variables, for a different program.
     void clear();
+    std::shared_ptr<const ElfSymbols> symbols() const { return m_symbols; }
 
     // Returns the row of the variable, also if it was already there.
     QModelIndex addVariable(const Variable &variable);
+    // Adds a calculated row. On a mistake nothing is added, expressionRejected()
+    // tells the reason, and the result is not valid.
+    QModelIndex addExpression(const QString &source);
+    bool isExpression(const QModelIndex &index) const;
+
+    // An extra last row; writing into its name adds an expression.
+    void showAddRow();
+    QModelIndex addRowIndex() const;
+    bool isAddRow(const QModelIndex &index) const;
+
+    // The row as it can be written in an expression, empty for a group.
+    QString expressionName(const QModelIndex &index) const;
+
     // Removes the variables that contain these rows.
     void removeVariables(const QModelIndexList &indexes);
 
@@ -71,10 +86,14 @@ public:
 signals:
     void writeRequested(const ValueWrite &write);
     void inputRejected(const QString &text, const QString &typeName);
+    void expressionRejected(const QString &reason);
     void plotsChanged();
+    // Rows need other memory than setVisibleRows() returned.
+    void readsChanged();
 
 private:
     struct Item;
+    struct Calculation;
 
     Item *itemAt(const QModelIndex &index) const;
     QModelIndex indexOf(const Item &item, int column) const;
@@ -83,7 +102,26 @@ private:
     const TypeInfo &typeOf(const Item &item) const;
     bool isLeaf(const Item &item) const;
     QString valueText(const Item &item) const;
+    // Appends to m_roots, in front of the add row.
+    QModelIndex appendRoot(std::unique_ptr<Item> root);
+    void renumberRoots();
     void resolve(Item &root, const Variable *variable);
+    // Reads the expression; the reason if that is not possible.
+    QString parseCalculation(const QString &source, Calculation &calculation) const;
+    // Finds the variables. False if one is missing or not a number.
+    bool resolveCalculation(Calculation &calculation) const;
+    bool changeExpression(Item &item, const QString &source);
+    // Whether the row shows a value, from one place in memory or calculated.
+    bool hasReadableValue(const Item &item) const;
+    void appendRanges(const Item &item, std::vector<MemoryRange> &ranges) const;
+    // The value as a number, NaN if it cannot be read. Nothing if the blocks do
+    // not contain the row.
+    std::optional<double> numberFrom(const std::vector<MemoryBlock> &blocks,
+                                     const VariableNode &node) const;
+    std::optional<double> numberFrom(const std::vector<MemoryBlock> &blocks,
+                                     const Item &item) const;
+    void updateCalculation(Item &item, const std::vector<MemoryBlock> &blocks, qint64 now);
+    void highlight(Item &item, qint64 now);
     void copyState(const Item &from, Item &to) const;
     void collectPlotted();
     void collectPlotted(Item &item);
@@ -93,6 +131,8 @@ private:
 
     std::shared_ptr<const ElfSymbols> m_symbols;
     std::vector<std::unique_ptr<Item>> m_roots;
+    std::unique_ptr<Item> m_addRow; // null if not shown
+    QString m_draft;                // rejected text, to continue with
     std::vector<Item *> m_visible;
     std::vector<Item *> m_highlighted;
     std::vector<Item *> m_plotted;

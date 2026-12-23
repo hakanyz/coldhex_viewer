@@ -219,7 +219,7 @@ void TestWatchModel::keepsListAfterRebuild()
 
     // A build without these variables, then one that has them again.
     model.setSymbols(ElfSymbolParser::parse(COLDHEX_FIXTURE_DIR "/sample_cpp.elf").symbols);
-    QCOMPARE(model.rowCount(), 2);
+    QCOMPARE(model.rowCount(), 3); // with the row for adding
     QCOMPARE(value(model.index(0, 0)), "<not in this build>");
     QCOMPARE(model.rowCount(model.index(0, 0)), 0);
 
@@ -289,7 +289,7 @@ void TestWatchModel::windowShowsAndWritesValues()
     QCOMPARE(symbols->model()->rowCount(), 1);
     symbols->selectAll();
     trigger("Add");
-    QCOMPARE(watch->model()->rowCount(), 1);
+    QCOMPARE(watch->model()->rowCount(), 2); // and the row for adding
 
     // The mock probe is last, after any probe plugged into this computer.
     auto *probes = window.findChild<QComboBox *>("probe");

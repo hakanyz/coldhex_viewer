@@ -32,6 +32,10 @@ public:
     // The first variable with this name, or nullptr.
     const Variable *findVariable(std::string_view name) const;
 
+    // Follows a path such as "ns::object.member[2]". Members of anonymous
+    // structs and of base classes are found without naming these.
+    std::optional<VariableNode> findPath(std::string_view path) const;
+
     const TypeInfo &type(TypeId id) const { return m_types.at(id); }
 
     std::uint32_t childCount(const VariableNode &node) const;
@@ -53,6 +57,8 @@ public:
     std::optional<LineMapping> breakpointFor(SourceLocation location) const;
 
 private:
+    std::optional<VariableNode> findMember(const VariableNode &node, std::string_view name) const;
+
     std::vector<TypeInfo> m_types;
     std::vector<Variable> m_variables;
     std::vector<std::string> m_sourceFiles;

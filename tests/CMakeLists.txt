@@ -17,6 +17,7 @@ endfunction()
 coldhex_add_test(test_cmsis_dap coldhex_ui)
 target_sources(test_cmsis_dap PRIVATE FakeDap.cpp FakeDap.h)
 coldhex_add_test(test_elf_parser)
+coldhex_add_test(test_expression coldhex_ui)
 coldhex_add_test(test_mock_probe)
 coldhex_add_test(test_plot coldhex_ui)
 coldhex_add_test(test_values)
@@ -25,7 +26,7 @@ coldhex_add_test(test_worker coldhex_ui)
 coldhex_add_test(test_dependencies libdwarf::dwarf-static hidapi::hidapi usb-1.0)
 
 # CI machines have no screen.
-set_tests_properties(test_plot test_watch_model PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
+set_tests_properties(test_expression test_plot test_watch_model PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 
 # Slow on Windows, so every data row is a separate test.
 coldhex_add_test_program(test_elf_damage)

@@ -3,6 +3,7 @@
 #include "ui/Theme.h"
 
 #include <algorithm>
+#include <cmath>
 
 namespace {
 
@@ -14,7 +15,18 @@ QString fromStd(const std::string &text)
     return QString::fromStdString(text);
 }
 
+constexpr double Nan = std::numeric_limits<double>::quiet_NaN();
+
 } // namespace
+
+struct WatchTreeModel::Calculation
+{
+    QString source;
+    Expression expression;
+    std::vector<VariableNode> inputs{}; // empty if `problem` is set
+    QString problem{};
+    std::optional<double> value{}; // NaN if it cannot be read or calculated
+};
 
 struct WatchTreeModel::Item
 {
@@ -33,6 +45,10 @@ struct WatchTreeModel::Item
     std::string function{};
     std::string file{};
     bool resolved = true;
+
+    // Set for a calculated row. Such a row is top-level and never `resolved`,
+    // because there is no variable behind it.
+    std::unique_ptr<Calculation> calculation{};
 
     bool hasChildren = false; // children were created
     std::vector<std::unique_ptr<Item>> children{};
@@ -66,7 +82,14 @@ void WatchTreeModel::setSymbols(std::shared_ptr<const ElfSymbols> symbols)
     std::vector<std::unique_ptr<Item>> oldRoots = std::move(m_roots);
     m_roots.clear();
     m_symbols = std::move(symbols);
-    for (const std::unique_ptr<Item> &old : oldRoots) {
+    for (std::unique_ptr<Item> &old : oldRoots) {
+        if (old->calculation) {
+            resolveCalculation(*old->calculation);
+            old->calculation->value.reset();
+            old->changedAt = -1;
+            m_roots.push_back(std::move(old));
+            continue;
+        }
         const Variable *match = nullptr;
         for (const Variable &variable : m_symbols->variables()) {
             if (variable.node.name == old->node.name && variable.function == old->function
@@ -95,9 +118,53 @@ void WatchTreeModel::clear()
     m_visible.clear();
     m_highlighted.clear();
     m_roots.clear();
+    renumberRoots();
     m_plotted.clear();
     endResetModel();
     emit plotsChanged();
+}
+
+void WatchTreeModel::showAddRow()
+{
+    if (m_addRow) {
+        return;
+    }
+    const int row = static_cast<int>(m_roots.size());
+    beginInsertRows({}, row, row);
+    m_addRow = std::make_unique<Item>();
+    m_addRow->row = row;
+    m_addRow->resolved = false;
+    endInsertRows();
+}
+
+QModelIndex WatchTreeModel::addRowIndex() const
+{
+    return m_addRow ? indexOf(*m_addRow, NameColumn) : QModelIndex();
+}
+
+bool WatchTreeModel::isAddRow(const QModelIndex &index) const
+{
+    return m_addRow && index.internalPointer() == m_addRow.get();
+}
+
+QModelIndex WatchTreeModel::appendRoot(std::unique_ptr<Item> root)
+{
+    const int row = static_cast<int>(m_roots.size());
+    beginInsertRows({}, row, row);
+    m_roots.push_back(std::move(root));
+    renumberRoots();
+    endInsertRows();
+    return index(row, NameColumn);
+}
+
+void WatchTreeModel::renumberRoots()
+{
+    for (std::size_t i = 0; i < m_roots.size(); ++i) {
+        m_roots[i]->row = static_cast<int>(i);
+    }
+    if (m_addRow) {
+        m_addRow->row = static_cast<int>(m_roots.size());
+    }
 }
 
 void WatchTreeModel::resolve(Item &root, const Variable *variable)
@@ -140,23 +207,177 @@ QModelIndex WatchTreeModel::addVariable(const Variable &variable)
             return indexOf(*root, NameColumn);
         }
     }
-    const int row = static_cast<int>(m_roots.size());
     auto root = std::make_unique<Item>();
-    root->row = row;
     root->function = variable.function;
     root->file = variable.file;
     resolve(*root, &variable);
+    return appendRoot(std::move(root));
+}
 
-    beginInsertRows({}, row, row);
-    m_roots.push_back(std::move(root));
-    endInsertRows();
-    return index(row, NameColumn);
+QModelIndex WatchTreeModel::addExpression(const QString &source)
+{
+    auto calculation = std::make_unique<Calculation>();
+    QString reason = parseCalculation(source, *calculation);
+    if (reason.isEmpty() && !resolveCalculation(*calculation)) {
+        reason = calculation->problem;
+    }
+    if (!reason.isEmpty()) {
+        emit expressionRejected(reason);
+        return {};
+    }
+
+    auto root = std::make_unique<Item>();
+    root->resolved = false;
+    root->node.name = calculation->expression.name();
+    root->calculation = std::move(calculation);
+    return appendRoot(std::move(root));
+}
+
+bool WatchTreeModel::changeExpression(Item &item, const QString &source)
+{
+    auto calculation = std::make_unique<Calculation>();
+    QString reason = parseCalculation(source, *calculation);
+    if (reason.isEmpty() && !resolveCalculation(*calculation)) {
+        reason = calculation->problem;
+    }
+    if (!reason.isEmpty()) {
+        emit expressionRejected(reason);
+        return false;
+    }
+    item.node.name = calculation->expression.name();
+    item.calculation = std::move(calculation);
+    emit dataChanged(indexOf(item, NameColumn), indexOf(item, PlotColumn));
+    emit plotsChanged(); // the name of the line
+    emit readsChanged();
+    return true;
+}
+
+QString WatchTreeModel::parseCalculation(const QString &source, Calculation &calculation) const
+{
+    if (!m_symbols) {
+        return tr("Open an ELF file first.");
+    }
+    calculation.source = source.trimmed();
+    auto parsed = Expression::parse(calculation.source.toStdString());
+    if (const auto *error = std::get_if<ExpressionError>(&parsed)) {
+        const QString text = fromStd(error->text);
+        switch (error->kind) {
+        case ExpressionError::Kind::Syntax:
+            return text.isEmpty() ? tr("The expression is not complete.")
+                                  : tr("The expression is not valid at \"%1\".").arg(text);
+        case ExpressionError::Kind::UnknownFunction: {
+            QStringList names;
+            for (const std::string &name : Expression::functionNames()) {
+                names.append(fromStd(name));
+            }
+            return tr("There is no function \"%1\". Available: %2.")
+                .arg(text, names.join(QLatin1String(", ")));
+        }
+        case ExpressionError::Kind::ArgumentCount:
+            return tr("Wrong number of values for \"%1\".").arg(text);
+        }
+    }
+    calculation.expression = std::get<Expression>(std::move(parsed));
+    return {};
+}
+
+bool WatchTreeModel::resolveCalculation(Calculation &calculation) const
+{
+    calculation.inputs.clear();
+    calculation.problem.clear();
+    for (const std::string &path : calculation.expression.variables()) {
+        const std::optional<VariableNode> node = m_symbols->findPath(path);
+        if (!node) {
+            calculation.problem = tr("%1 not found").arg(fromStd(path));
+        } else if (!isNumeric(m_symbols->type(node->type))) {
+            calculation.problem = tr("%1 is not a number").arg(fromStd(path));
+        } else {
+            calculation.inputs.push_back(*node);
+            continue;
+        }
+        calculation.inputs.clear();
+        return false;
+    }
+    return true;
+}
+
+bool WatchTreeModel::isExpression(const QModelIndex &index) const
+{
+    const Item *item = itemAt(index);
+    return item && item->calculation;
+}
+
+QString WatchTreeModel::expressionName(const QModelIndex &index) const
+{
+    const Item *item = itemAt(index);
+    if (!item || item->isGroup) {
+        return {};
+    }
+    return item->calculation ? item->calculation->source : plotName(*item);
+}
+
+bool WatchTreeModel::hasReadableValue(const Item &item) const
+{
+    return item.calculation ? item.calculation->problem.isEmpty() : isLeaf(item);
+}
+
+void WatchTreeModel::appendRanges(const Item &item, std::vector<MemoryRange> &ranges) const
+{
+    if (!item.calculation) {
+        ranges.push_back({item.node.address, valueSize(typeOf(item), item.node)});
+        return;
+    }
+    for (const VariableNode &input : item.calculation->inputs) {
+        ranges.push_back({input.address, valueSize(m_symbols->type(input.type), input)});
+    }
+}
+
+std::optional<double> WatchTreeModel::numberFrom(const std::vector<MemoryBlock> &blocks,
+                                                 const VariableNode &node) const
+{
+    const TypeInfo &type = m_symbols->type(node.type);
+    const std::uint32_t size = valueSize(type, node);
+    std::uint32_t offset = 0;
+    const MemoryBlock *block = findBlock(blocks, {node.address, size}, offset);
+    if (!block) {
+        return std::nullopt; // the snapshot was taken before the row was needed
+    }
+    if (block->status != ProbeStatus::Ok) {
+        return Nan;
+    }
+    return numericValue(type, node, std::span(block->bytes).subspan(offset, size)).value_or(Nan);
+}
+
+std::optional<double> WatchTreeModel::numberFrom(const std::vector<MemoryBlock> &blocks,
+                                                 const Item &item) const
+{
+    if (!item.calculation) {
+        return numberFrom(blocks, item.node);
+    }
+    if (!item.calculation->problem.isEmpty()) {
+        return Nan;
+    }
+    std::vector<double> values;
+    bool failed = false;
+    for (const VariableNode &input : item.calculation->inputs) {
+        const std::optional<double> value = numberFrom(blocks, input);
+        if (!value) {
+            return std::nullopt;
+        }
+        // Checked here, because min() and max() ignore a NaN.
+        failed = failed || std::isnan(*value);
+        values.push_back(*value);
+    }
+    return failed ? Nan : item.calculation->expression.evaluate(values);
 }
 
 void WatchTreeModel::removeVariables(const QModelIndexList &indexes)
 {
     QList<int> rows;
     for (const QModelIndex &index : indexes) {
+        if (isAddRow(index)) {
+            continue;
+        }
         const Item *item = itemAt(index);
         while (item->parent) {
             item = item->parent;
@@ -175,9 +396,7 @@ void WatchTreeModel::removeVariables(const QModelIndexList &indexes)
         m_highlighted.clear();
         m_plotted.clear();
         m_roots.erase(m_roots.begin() + row);
-        for (std::size_t i = row; i < m_roots.size(); ++i) {
-            m_roots[i]->row = static_cast<int>(i);
-        }
+        renumberRoots();
         endRemoveRows();
     }
     collectPlotted();
@@ -190,13 +409,13 @@ std::vector<MemoryRange> WatchTreeModel::setVisibleRows(const QModelIndexList &r
     std::vector<MemoryRange> ranges;
     for (const QModelIndex &index : rows) {
         Item *item = itemAt(index);
-        if (item && isLeaf(*item)) {
+        if (item && hasReadableValue(*item)) {
             m_visible.push_back(item);
-            ranges.push_back({item->node.address, valueSize(typeOf(*item), item->node)});
+            appendRanges(*item, ranges);
         }
     }
     for (const Item *item : m_plotted) {
-        ranges.push_back({item->node.address, valueSize(typeOf(*item), item->node)});
+        appendRanges(*item, ranges);
     }
     return ranges;
 }
@@ -205,6 +424,10 @@ void WatchTreeModel::applySnapshot(const std::vector<MemoryBlock> &blocks)
 {
     const qint64 now = m_clock.elapsed();
     for (Item *item : m_visible) {
+        if (item->calculation) {
+            updateCalculation(*item, blocks, now);
+            continue;
+        }
         const std::uint32_t size = valueSize(typeOf(*item), item->node);
         std::uint32_t offset = 0;
         const MemoryBlock *block = findBlock(blocks, {item->node.address, size}, offset);
@@ -220,10 +443,7 @@ void WatchTreeModel::applySnapshot(const std::vector<MemoryBlock> &blocks)
             continue;
         }
         if (!failed && !item->bytes.empty()) {
-            if (item->changedAt < 0) {
-                m_highlighted.push_back(item);
-            }
-            item->changedAt = now;
+            highlight(*item, now);
         }
         item->failed = failed;
         item->bytes = std::move(bytes);
@@ -233,6 +453,30 @@ void WatchTreeModel::applySnapshot(const std::vector<MemoryBlock> &blocks)
     if (!m_highlighted.empty() && !m_highlightTimer.isActive()) {
         m_highlightTimer.start();
     }
+}
+
+void WatchTreeModel::updateCalculation(Item &item, const std::vector<MemoryBlock> &blocks,
+                                       qint64 now)
+{
+    std::optional<double> &old = item.calculation->value;
+    const std::optional<double> value = numberFrom(blocks, item);
+    if (!value || (old && (*old == *value || (std::isnan(*old) && std::isnan(*value))))) {
+        return;
+    }
+    if (old) {
+        highlight(item, now);
+    }
+    old = value;
+    const QModelIndex changed = indexOf(item, ValueColumn);
+    emit dataChanged(changed, changed);
+}
+
+void WatchTreeModel::highlight(Item &item, qint64 now)
+{
+    if (item.changedAt < 0) {
+        m_highlighted.push_back(&item);
+    }
+    item.changedAt = now;
 }
 
 void WatchTreeModel::collectPlotted()
@@ -246,7 +490,8 @@ void WatchTreeModel::collectPlotted()
 void WatchTreeModel::collectPlotted(Item &item)
 {
     // After a rebuild the type may be a different one.
-    if (item.plotId >= 0 && isLeaf(item) && isNumeric(typeOf(item))) {
+    if (item.plotId >= 0
+        && (item.calculation || (isLeaf(item) && isNumeric(typeOf(item))))) {
         m_plotted.push_back(&item);
     }
     for (const std::unique_ptr<Item> &child : item.children) {
@@ -257,7 +502,7 @@ void WatchTreeModel::collectPlotted(Item &item)
 bool WatchTreeModel::isPlottable(const QModelIndex &index) const
 {
     const Item *item = itemAt(index);
-    return item && isLeaf(*item) && isNumeric(typeOf(*item));
+    return item && (item->calculation || (isLeaf(*item) && isNumeric(typeOf(*item))));
 }
 
 void WatchTreeModel::setPlotted(const QModelIndex &index, bool plotted)
@@ -309,18 +554,9 @@ std::vector<PlotSample> WatchTreeModel::plotSamples(const std::vector<MemoryBloc
 {
     std::vector<PlotSample> samples;
     for (const Item *item : m_plotted) {
-        const std::uint32_t size = valueSize(typeOf(*item), item->node);
-        std::uint32_t offset = 0;
-        const MemoryBlock *block = findBlock(blocks, {item->node.address, size}, offset);
-        if (!block) {
-            continue; // not part of the snapshot yet
+        if (const std::optional<double> value = numberFrom(blocks, *item)) {
+            samples.push_back({item->plotId, *value});
         }
-        PlotSample sample{.seriesId = item->plotId};
-        if (block->status == ProbeStatus::Ok) {
-            const auto bytes = std::span(block->bytes).subspan(offset, size);
-            sample.value = numericValue(typeOf(*item), item->node, bytes).value_or(sample.value);
-        }
-        samples.push_back(sample);
     }
     return samples;
 }
@@ -473,7 +709,8 @@ QModelIndex WatchTreeModel::index(int row, int column, const QModelIndex &parent
         return {};
     }
     if (!parent.isValid()) {
-        return createIndex(row, column, m_roots[row].get());
+        const bool isLast = static_cast<std::size_t>(row) == m_roots.size();
+        return createIndex(row, column, isLast ? m_addRow.get() : m_roots[row].get());
     }
     Item *item = itemAt(parent);
     createChildren(*item);
@@ -489,7 +726,7 @@ QModelIndex WatchTreeModel::parent(const QModelIndex &index) const
 int WatchTreeModel::rowCount(const QModelIndex &parent) const
 {
     if (!parent.isValid()) {
-        return static_cast<int>(m_roots.size());
+        return static_cast<int>(m_roots.size()) + (m_addRow ? 1 : 0);
     }
     return parent.column() == NameColumn ? childCount(*itemAt(parent)) : 0;
 }
@@ -524,6 +761,18 @@ QVariant WatchTreeModel::headerData(int section, Qt::Orientation orientation, in
 
 QString WatchTreeModel::valueText(const Item &item) const
 {
+    if (item.calculation) {
+        const Calculation &calculation = *item.calculation;
+        if (!calculation.problem.isEmpty()) {
+            return QLatin1Char('<') + calculation.problem + QLatin1Char('>');
+        }
+        if (!calculation.value) {
+            return {};
+        }
+        // Ten digits hide the rounding of binary fractions, as in 0.1 + 0.2.
+        return std::isfinite(*calculation.value) ? QString::number(*calculation.value, 'g', 10)
+                                                 : tr("<no result>");
+    }
     if (!item.resolved) {
         return tr("<not in this build>");
     }
@@ -546,8 +795,33 @@ QVariant WatchTreeModel::data(const QModelIndex &index, int role) const
     if (!index.isValid()) {
         return {};
     }
+    if (isAddRow(index)) {
+        if (index.column() != NameColumn) {
+            return {};
+        }
+        switch (role) {
+        case Qt::DisplayRole:
+            return m_draft.isEmpty() ? tr("+ Add expression") : m_draft;
+        case Qt::EditRole:
+            return m_draft;
+        case Qt::ForegroundRole:
+            return theme::DimText;
+        case Qt::ToolTipRole: {
+            QStringList functions;
+            for (const std::string &name : Expression::functionNames()) {
+                functions.append(fromStd(name));
+            }
+            return tr("Calculate with variables, for example  error = target - speed\n"
+                      "Available: + - * / ( ) %1")
+                .arg(functions.join(QLatin1Char(' ')));
+        }
+        default:
+            return {};
+        }
+    }
     const Item &item = *itemAt(index);
-    const bool hasValue = isLeaf(item) && !item.bytes.empty();
+    const bool hasValue = item.calculation ? item.calculation->value.has_value()
+                                           : isLeaf(item) && !item.bytes.empty();
 
     switch (role) {
     case Qt::DisplayRole:
@@ -564,6 +838,9 @@ QVariant WatchTreeModel::data(const QModelIndex &index, int role) const
         case ValueColumn:
             return valueText(item);
         case TypeColumn: {
+            if (item.calculation) {
+                return tr("expression");
+            }
             if (!item.resolved || item.isGroup) {
                 return {};
             }
@@ -590,6 +867,9 @@ QVariant WatchTreeModel::data(const QModelIndex &index, int role) const
     case Qt::EditRole:
         if (index.column() == FormatColumn) {
             return static_cast<int>(item.format);
+        }
+        if (index.column() == NameColumn && item.calculation) {
+            return item.calculation->source;
         }
         if (index.column() == ValueColumn && hasValue) {
             // "NAME (3)" is shown for an enum; the name alone can be typed.
@@ -629,6 +909,9 @@ QVariant WatchTreeModel::data(const QModelIndex &index, int role) const
             ? QVariant()
             : QVariant(theme::fixedFont());
     case Qt::ToolTipRole:
+        if (item.calculation) {
+            return item.calculation->source;
+        }
         if (index.column() == ValueColumn && isLeaf(item) && !item.writable) {
             return tr("In Flash, read-only");
         }
@@ -644,12 +927,23 @@ Qt::ItemFlags WatchTreeModel::flags(const QModelIndex &index) const
     if (!index.isValid()) {
         return result;
     }
+    if (isAddRow(index)) {
+        // Not selectable: it cannot be removed or plotted.
+        result &= ~Qt::ItemIsSelectable;
+        return index.column() == NameColumn ? result | Qt::ItemIsEditable : result;
+    }
     const Item &item = *itemAt(index);
-    if (!isLeaf(item)) {
+    if (item.calculation && index.column() == NameColumn) {
+        return result | Qt::ItemIsEditable;
+    }
+    if (!isLeaf(item) && !item.calculation) {
         return result;
     }
     if (index.column() == PlotColumn) {
         return isPlottable(index) ? result | Qt::ItemIsUserCheckable : result;
+    }
+    if (item.calculation) {
+        return result; // calculated, so there is nothing to write
     }
     const bool editable = index.column() == FormatColumn
         || (index.column() == ValueColumn && m_live && item.writable && !item.bytes.empty()
@@ -670,7 +964,18 @@ bool WatchTreeModel::setData(const QModelIndex &index, const QVariant &value, in
         setFormat(index, static_cast<NumberFormat>(value.toInt()));
         return true;
     }
-    const Item &item = *itemAt(index);
+    if (isAddRow(index)) {
+        const QString text = value.toString().trimmed();
+        const bool added = !text.isEmpty() && addExpression(text).isValid();
+        m_draft = added ? QString() : text;
+        const QModelIndex row = addRowIndex();
+        emit dataChanged(row, row);
+        return added || text.isEmpty();
+    }
+    Item &item = *itemAt(index);
+    if (item.calculation) {
+        return changeExpression(item, value.toString());
+    }
     const auto write = parseValue(typeOf(item), item.node, value.toString().toStdString());
     if (!write) {
         emit inputRejected(value.toString(), fromStd(typeOf(item).name));
