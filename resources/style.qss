@@ -41,6 +41,7 @@ QTreeView::indicator:hover { border-color: #C8CACE; }
 QTreeView::indicator:checked { border-color: #C8CACE; image: url(:/icons/check.png); }
 QTreeView::item:selected { background: #2F4F73; color: #FFFFFF; }
 QTreeView QLineEdit, QTreeView QComboBox { padding: 0 4px; border-color: #4FA3E0; }
+QTreeView QLineEdit[rejected="true"] { border-color: #E5645A; }
 QHeaderView::section { background: #2B2D30; border: none; border-right: 1px solid #3C3F41; border-bottom: 1px solid #3C3F41; padding: 5px 7px; font-weight: bold; }
 QPlainTextEdit { background: #18191B; border: 1px solid #35373B; }
 

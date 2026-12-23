@@ -1,12 +1,16 @@
 #include "ui/WatchView.h"
 
+#include "ui/ExpressionEdit.h"
 #include "ui/Theme.h"
 #include "ui/WatchTreeModel.h"
 
 #include <QAction>
+#include <QClipboard>
 #include <QComboBox>
 #include <QContextMenuEvent>
+#include <QGuiApplication>
 #include <QHeaderView>
+#include <QKeyEvent>
 #include <QLineEdit>
 #include <QMenu>
 #include <QScrollBar>
@@ -22,6 +26,11 @@ public:
     QWidget *createEditor(QWidget *parent, const QStyleOptionViewItem &,
                           const QModelIndex &index) const override
     {
+        if (index.column() == WatchTreeModel::NameColumn) {
+            auto *edit = new ExpressionEdit(parent);
+            edit->setSymbols(qobject_cast<const WatchTreeModel *>(index.model())->symbols());
+            return edit;
+        }
         if (index.column() != WatchTreeModel::FormatColumn) {
             auto *edit = new QLineEdit(parent);
             edit->setFont(theme::fixedFont());
@@ -58,10 +67,44 @@ public:
     {
         if (auto *box = qobject_cast<QComboBox *>(editor)) {
             model->setData(index, box->currentIndex());
-        } else if (auto *edit = qobject_cast<QLineEdit *>(editor); edit && edit->isModified()) {
+        } else if (auto *edit = qobject_cast<QLineEdit *>(editor);
+                   edit && edit->isModified() && !edit->property("rejected").toBool()) {
             // Leaving the cell without typing must not write the old value back.
             model->setData(index, edit->text());
         }
+    }
+
+    // An expression is often longer than the first column.
+    void updateEditorGeometry(QWidget *editor, const QStyleOptionViewItem &option,
+                              const QModelIndex &index) const override
+    {
+        QStyledItemDelegate::updateEditorGeometry(editor, option, index);
+        if (index.column() == WatchTreeModel::NameColumn) {
+            QRect geometry = editor->geometry();
+            geometry.setRight(editor->parentWidget()->width() - 1);
+            editor->setGeometry(geometry);
+        }
+    }
+
+protected:
+    // Enter on a wrong expression keeps the editor open.
+    bool eventFilter(QObject *object, QEvent *event) override
+    {
+        auto *edit = qobject_cast<ExpressionEdit *>(object);
+        if (edit && event->type() == QEvent::KeyPress) {
+            const int key = static_cast<QKeyEvent *>(event)->key();
+            if (key == Qt::Key_Return || key == Qt::Key_Enter) {
+                auto *view = qobject_cast<WatchView *>(parent());
+                if (view->model()->setData(view->currentIndex(), edit->text())) {
+                    edit->setModified(false); // it is stored already
+                    emit closeEditor(edit);
+                } else {
+                    edit->setRejected(true);
+                }
+                return true;
+            }
+        }
+        return QStyledItemDelegate::eventFilter(object, event);
     }
 };
 
@@ -94,6 +137,13 @@ WatchView::WatchView(QWidget *parent)
         }
     });
 
+    // One click is enough for the add row.
+    connect(this, &QTreeView::clicked, this, [this](const QModelIndex &index) {
+        if (m_watchModel->isAddRow(index)) {
+            addExpression();
+        }
+    });
+
     auto *remove = new QAction(tr("Remove"), this);
     remove->setShortcut(QKeySequence::Delete);
     remove->setShortcutContext(Qt::WidgetShortcut);
@@ -117,7 +167,13 @@ void WatchView::setWatchModel(WatchTreeModel *model)
         m_expanded.clear();
         saveExpanded({});
     });
-    connect(model, &QAbstractItemModel::modelReset, this, [this, schedule] {
+    model->showAddRow();
+    const auto spanAddRow = [this] {
+        setFirstColumnSpanned(m_watchModel->addRowIndex().row(), {}, true);
+    };
+    spanAddRow();
+    connect(model, &QAbstractItemModel::modelReset, this, [this, schedule, spanAddRow] {
+        spanAddRow();
         restoreExpanded({});
         schedule();
     });
@@ -135,6 +191,14 @@ QModelIndexList WatchView::visibleRows() const
     return rows;
 }
 
+void WatchView::addExpression()
+{
+    const QModelIndex row = m_watchModel->addRowIndex();
+    scrollTo(row);
+    setCurrentIndex(row);
+    edit(row);
+}
+
 void WatchView::removeSelected()
 {
     m_watchModel->removeVariables(selectionModel()->selectedRows());
@@ -149,10 +213,13 @@ void WatchView::resizeEvent(QResizeEvent *event)
 void WatchView::contextMenuEvent(QContextMenuEvent *event)
 {
     const QModelIndex index = indexAt(event->pos());
-    if (!index.isValid()) {
+    QMenu menu(this);
+    menu.addAction(tr("Add expression"), this, &WatchView::addExpression);
+    if (!index.isValid() || m_watchModel->isAddRow(index)) {
+        menu.exec(event->globalPos());
         return;
     }
-    QMenu menu(this);
+    menu.addSeparator();
     QMenu *formats = menu.addMenu(tr("Format"));
     const QStringList names = WatchTreeModel::formatNames();
     for (int i = 0; i < names.size(); ++i) {
@@ -161,6 +228,15 @@ void WatchView::contextMenuEvent(QContextMenuEvent *event)
                 m_watchModel->setFormat(row, static_cast<NumberFormat>(i));
             }
         });
+    }
+    // For use in an expression.
+    const QString name = m_watchModel->expressionName(index);
+    if (!name.isEmpty()) {
+        menu.addAction(tr("Copy name"), this, [name] { QGuiApplication::clipboard()->setText(name); });
+    }
+    if (m_watchModel->isExpression(index)) {
+        menu.addAction(tr("Edit expression"), this,
+                       [this, index] { edit(index.siblingAtColumn(WatchTreeModel::NameColumn)); });
     }
     menu.addActions(actions());
     menu.exec(event->globalPos());

@@ -19,6 +19,8 @@ public:
     void setWatchModel(WatchTreeModel *model);
     QModelIndexList visibleRows() const;
     void removeSelected();
+    // Opens the editor of the add row.
+    void addExpression();
 
 signals:
     void visibleRowsChanged();

@@ -347,6 +347,10 @@ void MainWindow::createCentralArea()
     auto *groupLayout = new QVBoxLayout(group);
     groupLayout->addWidget(m_watchView);
 
+    connect(m_watchModel, &WatchTreeModel::expressionRejected, this,
+            [this](const QString &reason) { log(LogLevel::Warning, reason); });
+    connect(m_watchModel, &WatchTreeModel::readsChanged, this, &MainWindow::updateReads);
+
     // Visible only while something is plotted.
     m_plotPanel = new PlotPanel;
     m_plotPanel->setObjectName(QStringLiteral("plotPanel"));
