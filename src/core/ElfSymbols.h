@@ -1,6 +1,7 @@
 #ifndef COLDHEX_CORE_ELFSYMBOLS_H
 #define COLDHEX_CORE_ELFSYMBOLS_H
 
+#include "core/Memory.h"
 #include "core/Types.h"
 
 #include <optional>
@@ -23,7 +24,8 @@ public:
     // `types` must hold the "void" type at index 0. `rows` must keep the order
     // of the line table for rows that share an address.
     ElfSymbols(std::vector<TypeInfo> types, std::vector<Variable> variables,
-               std::vector<std::string> sourceFiles, std::vector<LineRow> rows);
+               std::vector<std::string> sourceFiles, std::vector<LineRow> rows,
+               std::vector<MemoryRegion> regions);
 
     // Sorted by name.
     const std::vector<Variable> &variables() const { return m_variables; }
@@ -35,6 +37,9 @@ public:
     std::uint32_t childCount(const VariableNode &node) const;
     // `index` must be smaller than childCount().
     VariableNode child(const VariableNode &node, std::uint32_t index) const;
+
+    // The memory the program occupies: code, constants and variables.
+    const std::vector<MemoryRegion> &memoryRegions() const { return m_regions; }
 
     // Files that produced code, with forward slashes.
     const std::vector<std::string> &sourceFiles() const { return m_sourceFiles; }
@@ -53,6 +58,7 @@ private:
     std::vector<std::string> m_sourceFiles;
     std::vector<LineRow> m_rows;             // by address
     std::vector<LineMapping> m_breakpoints;  // by file, line, address
+    std::vector<MemoryRegion> m_regions;
 };
 
 #endif // COLDHEX_CORE_ELFSYMBOLS_H

@@ -2,8 +2,11 @@
 #define COLDHEX_CORE_MOCKPROBE_H
 
 #include "core/IProbe.h"
+#include "core/Memory.h"
+#include "core/Types.h"
 
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <vector>
 
@@ -17,7 +20,19 @@ public:
     static constexpr std::uint32_t RamSize = 64 * 1024;
     static constexpr std::size_t BreakpointCount = 6;
 
+    // A 32-bit variable that keeps changing, so that a live view has something
+    // to show. A value written by the user is the new starting point.
+    struct MovingValue
+    {
+        std::uint32_t address = 0;
+        TypeKind kind = TypeKind::UnsignedInt; // or SignedInt, Float
+    };
+
+    // 64 KB of RAM, filled with zeros.
     MockProbe();
+    // The memory of a program, with its initial content.
+    explicit MockProbe(const std::vector<MemoryRegion> &regions,
+                       std::vector<MovingValue> movingValues = {});
 
     ProbeStatus connect() override;
     void disconnect() override;
@@ -33,12 +48,25 @@ public:
     void setLinkBroken(bool broken);
 
 private:
-    ProbeStatus checkAccess(std::uint32_t address, std::uint32_t size) const;
-    ProbeStatus writeRam(std::uint32_t address, std::uint32_t value, std::uint32_t size);
-    ProbeStatus readWord(std::uint32_t address, std::uint32_t &value) const;
-    void writeDhcsr(std::uint32_t value);
+    using Clock = std::chrono::steady_clock;
 
-    std::vector<std::uint8_t> m_ram;
+    struct Ram
+    {
+        std::uint32_t base = 0;
+        std::vector<std::uint8_t> bytes{};
+    };
+
+    ProbeStatus checkAccess(std::uint32_t address, std::uint32_t size) const;
+    std::uint8_t *ramAt(std::uint32_t address, std::uint32_t size);
+    ProbeStatus writeRam(std::uint32_t address, std::uint32_t value, std::uint32_t size);
+    ProbeStatus readWord(std::uint32_t address, std::uint32_t &value);
+    void writeDhcsr(std::uint32_t value);
+    void moveValues();
+
+    std::vector<Ram> m_ram; // sorted by address
+    std::vector<MovingValue> m_movingValues;
+    Clock::time_point m_lastMove = Clock::now();
+    std::uint32_t m_moveCount = 0;
     std::uint32_t m_dhcsr = 0;
     bool m_fpbEnabled = false;
     std::array<std::uint32_t, BreakpointCount> m_fpComp{};

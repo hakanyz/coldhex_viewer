@@ -1,14 +1,494 @@
-#include "MainWindow.h"
-#include "ui_MainWindow.h"
+#include "ui/MainWindow.h"
+
+#include "core/MockProbe.h"
+#include "ui/SymbolListModel.h"
+#include "ui/Theme.h"
+#include "ui/WatchTreeModel.h"
+#include "ui/WatchView.h"
+
+#include <QApplication>
+#include <QComboBox>
+#include <QDockWidget>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QFormLayout>
+#include <QGroupBox>
+#include <QHeaderView>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMenuBar>
+#include <QMessageBox>
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QSortFilterProxyModel>
+#include <QStatusBar>
+#include <QTime>
+#include <QToolBar>
+
+namespace {
+
+constexpr int MaxConsoleLines = 2000;
+
+QIcon icon(const char *name)
+{
+    return QIcon(QStringLiteral(":/icons/%1.png").arg(QLatin1String(name)));
+}
+
+QString hexAddress(quint32 address)
+{
+    return QStringLiteral("0x%1").arg(address, 8, 16, QLatin1Char('0'));
+}
+
+// Lets the mock probe change plain numbers, so that the live view has something
+// to show. Members of structs keep their value until the user changes them.
+std::vector<MockProbe::MovingValue> movingValues(const ElfSymbols &symbols)
+{
+    std::vector<MockProbe::MovingValue> result;
+    for (const Variable &variable : symbols.variables()) {
+        const TypeInfo &type = symbols.type(variable.node.type);
+        const bool isNumber = type.kind == TypeKind::UnsignedInt
+            || type.kind == TypeKind::SignedInt || type.kind == TypeKind::Float;
+        if (variable.writable && isNumber && type.size == 4 && variable.node.address % 4 == 0) {
+            result.push_back({variable.node.address, type.kind});
+        }
+    }
+    return result;
+}
+
+} // namespace
 
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
-    , ui(new Ui::MainWindow)
+    , m_symbolModel(new SymbolListModel(this))
+    , m_symbolFilter(new QSortFilterProxyModel(this))
+    , m_watchModel(new WatchTreeModel(this))
 {
-    ui->setupUi(this);
+    setWindowTitle(QStringLiteral("ColdHex Viewer"));
+    setWindowIcon(icon("app"));
+    resize(1400, 860);
+
+    m_symbolFilter->setSourceModel(m_symbolModel);
+    m_symbolFilter->setFilterCaseSensitivity(Qt::CaseInsensitive);
+
+    createActions();
+    createSettingsDock();
+    createConsoleDock();
+    createCentralArea();
+    createMenus();
+    startWorker();
+
+    connect(&m_loader, &ElfLoader::loaded, this, &MainWindow::showSymbols);
+    connect(&m_loader, &ElfLoader::failed, this, &MainWindow::showElfError);
+
+    connect(&m_rateTimer, &QTimer::timeout, this, &MainWindow::updateRate);
+    m_rateTimer.start(1000);
+
+    showState(PollingWorker::State::Disconnected);
 }
 
 MainWindow::~MainWindow()
 {
-    delete ui;
+    m_workerThread.quit();
+    m_workerThread.wait();
+}
+
+void MainWindow::createActions()
+{
+    m_connectAction = new QAction(icon("connect"), tr("Connect"), this);
+    connect(m_connectAction, &QAction::triggered, this, &MainWindow::connectProbe);
+
+    m_disconnectAction = new QAction(icon("disconnect"), tr("Disconnect"), this);
+    connect(m_disconnectAction, &QAction::triggered, this,
+            [this] { QMetaObject::invokeMethod(m_worker, &PollingWorker::stop); });
+
+    m_openAction = new QAction(icon("open"), tr("Open ELF"), this);
+    m_openAction->setShortcut(QKeySequence::Open);
+    connect(m_openAction, &QAction::triggered, this, &MainWindow::chooseElf);
+
+    m_reloadAction = new QAction(icon("reload"), tr("Reload"), this);
+    m_reloadAction->setShortcut(QKeySequence::Refresh);
+    m_reloadAction->setEnabled(false);
+    connect(m_reloadAction, &QAction::triggered, &m_loader, &ElfLoader::reload);
+
+    m_pauseAction = new QAction(icon("pause"), tr("Pause"), this);
+    m_pauseAction->setCheckable(true);
+    m_pauseAction->setToolTip(tr("Stop updating the values; the target keeps running"));
+    connect(m_pauseAction, &QAction::toggled, this, [this](bool paused) {
+        QMetaObject::invokeMethod(m_worker, [worker = m_worker, paused] {
+            worker->setPaused(paused);
+        });
+        showState(m_state);
+    });
+
+    m_addAction = new QAction(icon("add"), tr("Add"), this);
+    m_addAction->setToolTip(tr("Watch the selected variables"));
+    m_addAction->setEnabled(false);
+    connect(m_addAction, &QAction::triggered, this, &MainWindow::addSelectedVariables);
+
+    m_removeAction = new QAction(icon("remove"), tr("Remove"), this);
+    m_removeAction->setToolTip(tr("Stop watching the selected variables"));
+    m_removeAction->setEnabled(false);
+
+    QToolBar *bar = addToolBar(tr("Toolbar"));
+    bar->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+    bar->setIconSize({20, 20});
+    bar->addActions({m_connectAction, m_disconnectAction});
+    bar->addSeparator();
+    bar->addActions({m_openAction, m_reloadAction});
+    bar->addSeparator();
+    bar->addAction(m_pauseAction);
+    bar->addSeparator();
+    bar->addActions({m_addAction, m_removeAction});
+}
+
+void MainWindow::createMenus()
+{
+    QMenu *file = menuBar()->addMenu(tr("File"));
+    file->addActions({m_openAction, m_reloadAction});
+    file->addSeparator();
+    file->addAction(tr("Exit"), this, &QWidget::close);
+
+    QMenu *target = menuBar()->addMenu(tr("Target"));
+    target->addActions({m_connectAction, m_disconnectAction, m_pauseAction});
+
+    menuBar()->addAction(createPopupMenu()->menuAction());
+    menuBar()->actions().last()->setText(tr("View"));
+
+    QMenu *help = menuBar()->addMenu(tr("Help"));
+    help->addAction(tr("About ColdHex Viewer"), this, [this] {
+        QMessageBox::about(this, tr("About ColdHex Viewer"),
+                           tr("ColdHex Viewer %1\n\nLive watch for ARM Cortex-M targets.\n"
+                              "Free software under the GNU GPL, version 3.")
+                               .arg(QApplication::applicationVersion()));
+    });
+}
+
+void MainWindow::createSettingsDock()
+{
+    auto *elfGroup = new QGroupBox(tr("ELF File"));
+    auto *openButton = new QPushButton(tr("Open"));
+    connect(openButton, &QPushButton::clicked, m_openAction, &QAction::trigger);
+    m_elfPath = new QLineEdit;
+    m_elfPath->setReadOnly(true);
+    m_elfPath->setPlaceholderText(tr("No file"));
+    m_elfInfo = new QLabel(tr("Built with debug information (-g)"));
+    m_elfInfo->setObjectName(QStringLiteral("dim"));
+    auto *elfLayout = new QGridLayout(elfGroup);
+    elfLayout->addWidget(openButton, 0, 0);
+    elfLayout->addWidget(m_elfPath, 0, 1);
+    elfLayout->addWidget(m_elfInfo, 1, 0, 1, 2);
+
+    auto *connectionGroup = new QGroupBox(tr("Connection"));
+    m_probeBox = new QComboBox;
+    m_probeBox->addItem(tr("Mock probe (no hardware)"));
+    m_rateBox = new QComboBox;
+    for (const int rate : {5, 10, 20, 50}) {
+        m_rateBox->addItem(tr("%1 Hz").arg(rate), rate);
+    }
+    m_rateBox->setCurrentIndex(2);
+    connect(m_rateBox, &QComboBox::currentIndexChanged, this, [this] {
+        const int interval = 1000 / m_rateBox->currentData().toInt();
+        QMetaObject::invokeMethod(m_worker, [worker = m_worker, interval] {
+            worker->setInterval(interval);
+        });
+    });
+    auto *connectionLayout = new QFormLayout(connectionGroup);
+    connectionLayout->addRow(tr("Probe"), m_probeBox);
+    connectionLayout->addRow(tr("Sampling"), m_rateBox);
+
+    auto *variablesGroup = new QGroupBox(tr("Variables"));
+    auto *filter = new QLineEdit;
+    filter->setObjectName(QStringLiteral("filter"));
+    filter->setPlaceholderText(tr("Filter by name"));
+    filter->setClearButtonEnabled(true);
+    filter->addAction(icon("search"), QLineEdit::LeadingPosition);
+    connect(filter, &QLineEdit::textChanged, m_symbolFilter,
+            &QSortFilterProxyModel::setFilterFixedString);
+
+    m_symbolView = new QTreeView;
+    m_symbolView->setObjectName(QStringLiteral("symbols"));
+    m_symbolView->setModel(m_symbolFilter);
+    m_symbolView->setRootIsDecorated(false);
+    m_symbolView->setUniformRowHeights(true);
+    m_symbolView->setAlternatingRowColors(true);
+    m_symbolView->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    m_symbolView->header()->resizeSection(0, 170);
+    connect(m_symbolView, &QTreeView::activated, this, &MainWindow::addSelectedVariables);
+    connect(m_symbolView->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this] {
+        m_addAction->setEnabled(m_symbolView->selectionModel()->hasSelection());
+    });
+    auto *variablesLayout = new QVBoxLayout(variablesGroup);
+    variablesLayout->addWidget(filter);
+    variablesLayout->addWidget(m_symbolView);
+
+    auto *panel = new QWidget;
+    auto *layout = new QVBoxLayout(panel);
+    layout->addWidget(elfGroup);
+    layout->addWidget(connectionGroup);
+    layout->addWidget(variablesGroup, 1);
+
+    auto *dock = new QDockWidget(tr("Target Settings"), this);
+    dock->setObjectName(QStringLiteral("settingsDock"));
+    dock->setWidget(panel);
+    addDockWidget(Qt::LeftDockWidgetArea, dock);
+    resizeDocks({dock}, {330}, Qt::Horizontal);
+}
+
+void MainWindow::createConsoleDock()
+{
+    m_console = new QPlainTextEdit;
+    m_console->setObjectName(QStringLiteral("console"));
+    m_console->setReadOnly(true);
+    m_console->setMaximumBlockCount(MaxConsoleLines);
+    m_console->setFont(theme::fixedFont());
+
+    auto *dock = new QDockWidget(tr("Console Output"), this);
+    dock->setObjectName(QStringLiteral("consoleDock"));
+    dock->setWidget(m_console);
+    addDockWidget(Qt::BottomDockWidgetArea, dock);
+    resizeDocks({dock}, {130}, Qt::Vertical);
+}
+
+void MainWindow::createCentralArea()
+{
+    m_watchView = new WatchView;
+    m_watchView->setObjectName(QStringLiteral("watch"));
+    m_watchView->setWatchModel(m_watchModel);
+    connect(m_watchView, &WatchView::visibleRowsChanged, this, &MainWindow::updateReads);
+    connect(m_removeAction, &QAction::triggered, m_watchView, &WatchView::removeSelected);
+    const auto updateRemove = [this] {
+        m_removeAction->setEnabled(m_watchView->selectionModel()->hasSelection());
+    };
+    connect(m_watchView->selectionModel(), &QItemSelectionModel::selectionChanged, this,
+            updateRemove);
+    connect(m_watchModel, &QAbstractItemModel::modelReset, this, updateRemove);
+
+    connect(m_watchModel, &WatchTreeModel::writeRequested, this, [this](const ValueWrite &write) {
+        QMetaObject::invokeMethod(m_worker, [worker = m_worker, write] { worker->write(write); });
+    });
+    connect(m_watchModel, &WatchTreeModel::inputRejected, this,
+            [this](const QString &text, const QString &typeName) {
+                log(LogLevel::Warning,
+                    tr("\"%1\" is not a valid value for %2, nothing was written.")
+                        .arg(text, typeName));
+            });
+
+    auto *group = new QGroupBox(tr("Live Watch"));
+    auto *groupLayout = new QVBoxLayout(group);
+    groupLayout->addWidget(m_watchView);
+    auto *central = new QWidget;
+    auto *layout = new QVBoxLayout(central);
+    layout->addWidget(group);
+    setCentralWidget(central);
+
+    m_stateLabel = new QLabel;
+    m_rateLabel = new QLabel;
+    statusBar()->addWidget(m_stateLabel);
+    statusBar()->addPermanentWidget(m_rateLabel);
+}
+
+void MainWindow::startWorker()
+{
+    m_worker = new PollingWorker;
+    m_worker->moveToThread(&m_workerThread);
+    connect(&m_workerThread, &QThread::finished, m_worker, &QObject::deleteLater);
+    connect(m_worker, &PollingWorker::stateChanged, this, &MainWindow::showState);
+    connect(m_worker, &PollingWorker::snapshotReady, this, &MainWindow::showSnapshot);
+    connect(m_worker, &PollingWorker::connectFailed, this, [this] {
+        log(LogLevel::Error, tr("Cannot connect to the probe."));
+    });
+    connect(m_worker, &PollingWorker::writeFailed, this, [this](quint32 address) {
+        log(LogLevel::Error, tr("Writing to %1 failed.").arg(hexAddress(address)));
+    });
+    m_workerThread.setObjectName(QStringLiteral("polling"));
+    m_workerThread.start();
+}
+
+void MainWindow::chooseElf()
+{
+    const QString path = QFileDialog::getOpenFileName(
+        this, tr("Open ELF"), QFileInfo(m_loader.path()).absolutePath(),
+        tr("Firmware with debug information (*.elf *.axf *.out);;All files (*)"));
+    if (!path.isEmpty()) {
+        openElf(path);
+    }
+}
+
+void MainWindow::openElf(const QString &path)
+{
+    m_loader.open(path);
+    m_reloadAction->setEnabled(true);
+}
+
+void MainWindow::showSymbols(const std::shared_ptr<const ElfSymbols> &symbols, bool reloaded)
+{
+    const QFileInfo file(m_loader.path());
+    const auto count = static_cast<int>(symbols->variables().size());
+    if (!reloaded) {
+        m_watchModel->clear();
+    }
+    m_symbols = symbols;
+    m_symbolModel->setSymbols(symbols);
+    m_watchModel->setSymbols(symbols);
+    m_addAction->setEnabled(false);
+
+    m_elfPath->setText(file.fileName());
+    m_elfPath->setToolTip(QDir::toNativeSeparators(file.absoluteFilePath()));
+    m_elfInfo->setText(tr("%1 variables, reloads after every build").arg(count));
+    if (reloaded) {
+        log(LogLevel::Info, tr("%1 was rebuilt, addresses updated.").arg(file.fileName()));
+    } else {
+        log(LogLevel::Info, tr("%1 loaded: %2 variables, %3 source files.")
+                                .arg(file.fileName())
+                                .arg(count)
+                                .arg(symbols->sourceFiles().size()));
+    }
+
+    // The mock probe takes its memory from the file.
+    if (m_state != PollingWorker::State::Disconnected) {
+        connectProbe();
+    }
+}
+
+void MainWindow::showElfError(ElfError error, const QString &detail)
+{
+    const QString name = QFileInfo(m_loader.path()).fileName();
+    QString text;
+    switch (error) {
+    case ElfError::None:
+        return;
+    case ElfError::CannotOpen:
+        text = tr("%1 cannot be opened.").arg(name);
+        break;
+    case ElfError::NotElf:
+        text = tr("%1 is not an ELF file.").arg(name);
+        break;
+    case ElfError::Unsupported:
+        text = tr("%1 is not a linked 32-bit ARM program.").arg(name);
+        break;
+    case ElfError::NoDebugInfo:
+        text = tr("%1 has no debug information. Build it with -g.").arg(name);
+        break;
+    case ElfError::Corrupt:
+        text = tr("%1 is incomplete or damaged (%2).").arg(name, detail);
+        break;
+    }
+    if (m_symbols) {
+        text += QLatin1Char(' ') + tr("The variables loaded before are kept.");
+    }
+    log(LogLevel::Error, text);
+}
+
+void MainWindow::addSelectedVariables()
+{
+    for (const QModelIndex &index : m_symbolView->selectionModel()->selectedRows()) {
+        const int row = m_symbolFilter->mapToSource(index).row();
+        const QModelIndex added = m_watchModel->addVariable(m_symbolModel->variableAt(row));
+        m_watchView->scrollTo(added);
+    }
+}
+
+ProbeFactory MainWindow::probeFactory() const
+{
+    // The factory runs in the worker thread, so it holds what it needs.
+    return [symbols = m_symbols]() -> std::unique_ptr<IProbe> {
+        return symbols ? std::make_unique<MockProbe>(symbols->memoryRegions(),
+                                                     movingValues(*symbols))
+                       : std::make_unique<MockProbe>();
+    };
+}
+
+void MainWindow::connectProbe()
+{
+    const int interval = 1000 / m_rateBox->currentData().toInt();
+    QMetaObject::invokeMethod(m_worker, [worker = m_worker, interval, factory = probeFactory()] {
+        worker->setInterval(interval);
+        worker->start(factory);
+    });
+}
+
+void MainWindow::showState(PollingWorker::State state)
+{
+    const bool changed = state != m_state;
+    m_state = state;
+
+    QString text;
+    QColor color;
+    switch (state) {
+    case PollingWorker::State::Disconnected:
+        text = tr("Not connected");
+        color = theme::DimText;
+        break;
+    case PollingWorker::State::Connected:
+        text = tr("Connected to %1").arg(m_probeBox->currentText());
+        if (m_pauseAction->isChecked()) {
+            text += tr(", paused");
+        }
+        color = m_pauseAction->isChecked() ? theme::Warning : theme::Good;
+        break;
+    case PollingWorker::State::Reconnecting:
+        text = tr("Connection lost, trying again");
+        color = theme::Error;
+        break;
+    }
+    m_stateLabel->setText(QStringLiteral("<span style=\"color:%1\">\u25CF</span>&nbsp;&nbsp;%2")
+                              .arg(color.name(), text));
+    if (changed) {
+        log(state == PollingWorker::State::Reconnecting ? LogLevel::Error : LogLevel::Info,
+            text + QLatin1Char('.'));
+    }
+
+    const bool connected = state == PollingWorker::State::Connected;
+    m_connectAction->setEnabled(state == PollingWorker::State::Disconnected);
+    m_disconnectAction->setEnabled(state != PollingWorker::State::Disconnected);
+    m_probeBox->setEnabled(state == PollingWorker::State::Disconnected);
+    m_watchModel->setLive(connected && !m_pauseAction->isChecked());
+}
+
+void MainWindow::showSnapshot(const Snapshot &snapshot)
+{
+    ++m_snapshotCount;
+    m_watchModel->applySnapshot(snapshot);
+}
+
+void MainWindow::updateReads()
+{
+    std::vector<MemoryRange> ranges = m_watchModel->setVisibleRows(m_watchView->visibleRows());
+    m_valueCount = static_cast<int>(ranges.size());
+    QMetaObject::invokeMethod(m_worker, [worker = m_worker, ranges = std::move(ranges)] {
+        worker->setRanges(ranges);
+    });
+}
+
+void MainWindow::updateRate()
+{
+    m_rateLabel->setText(m_snapshotCount > 0
+                             ? tr("%1 values, %2 Hz").arg(m_valueCount).arg(m_snapshotCount)
+                             : QString());
+    m_snapshotCount = 0;
+}
+
+void MainWindow::log(LogLevel level, const QString &text)
+{
+    QString name;
+    QColor color;
+    switch (level) {
+    case LogLevel::Info:
+        name = tr("INFO");
+        color = theme::Info;
+        break;
+    case LogLevel::Warning:
+        name = tr("WARNING");
+        color = theme::Warning;
+        break;
+    case LogLevel::Error:
+        name = tr("ERROR");
+        color = theme::Error;
+        break;
+    }
+    m_console->appendHtml(
+        QStringLiteral("<span style=\"color:%1\">[%2]</span> "
+                       "<span style=\"color:%3;font-weight:bold\">%4:</span> %5")
+            .arg(theme::DimText.name(), QTime::currentTime().toString(QStringLiteral("HH:mm:ss")),
+                 color.name(), name, text.toHtmlEscaped()));
 }

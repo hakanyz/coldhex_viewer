@@ -8,11 +8,15 @@ add_library(coldhex_core STATIC
     core/ElfSymbols.cpp
     core/ElfSymbols.h
     core/IProbe.h
+    core/Memory.cpp
+    core/Memory.h
     core/MockProbe.cpp
     core/MockProbe.h
     core/PlatformFile.cpp
     core/PlatformFile.h
     core/Types.h
+    core/ValueFormat.cpp
+    core/ValueFormat.h
 )
 target_include_directories(coldhex_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(coldhex_core
@@ -24,18 +28,42 @@ target_link_libraries(coldhex_core
         usb-1.0
 )
 
-qt_add_executable(coldhex_viewer
-    main.cpp
+# Threads and widgets. A library, so that the tests can use it.
+add_library(coldhex_ui STATIC
     ui/MainWindow.cpp
     ui/MainWindow.h
-    ui/MainWindow.ui
+    ui/SymbolListModel.cpp
+    ui/SymbolListModel.h
+    ui/Theme.cpp
+    ui/Theme.h
+    ui/WatchTreeModel.cpp
+    ui/WatchTreeModel.h
+    ui/WatchView.cpp
+    ui/WatchView.h
+    worker/ElfLoader.cpp
+    worker/ElfLoader.h
+    worker/PollingWorker.cpp
+    worker/PollingWorker.h
+)
+set_target_properties(coldhex_ui PROPERTIES AUTOMOC ON)
+target_link_libraries(coldhex_ui
+    PUBLIC
+        coldhex_core
+        Qt6::Concurrent
+        Qt6::Widgets
+)
+
+# Resources belong to the executables: a linker drops them from a static library.
+qt_add_executable(coldhex_viewer
+    main.cpp
+    ../resources/resources.qrc
 )
 set_target_properties(coldhex_viewer PROPERTIES
-    AUTOMOC ON
-    AUTOUIC ON
+    AUTORCC ON
     WIN32_EXECUTABLE ON
 )
-target_link_libraries(coldhex_viewer PRIVATE coldhex_core Qt6::Widgets)
+target_compile_definitions(coldhex_viewer PRIVATE COLDHEX_VERSION="${PROJECT_VERSION}")
+target_link_libraries(coldhex_viewer PRIVATE coldhex_ui)
 
 install(TARGETS coldhex_viewer
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}

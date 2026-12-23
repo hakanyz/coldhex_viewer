@@ -2,6 +2,10 @@
 
 #include "core/CortexMRegisters.h"
 
+#include <algorithm>
+#include <bit>
+#include <cmath>
+
 namespace {
 
 using namespace cortexm;
@@ -12,13 +16,14 @@ constexpr std::uint32_t FpCtrlNumCode = MockProbe::BreakpointCount << 4;
 // Bits [29] and [1] of FP_COMPn are reserved.
 constexpr std::uint32_t FpCompMask = 0xDFFFFFFD;
 
-bool inRam(std::uint32_t address, std::uint32_t size)
-{
-    // 64-bit math, so an address near the top of the map cannot wrap around.
-    const std::uint64_t end = std::uint64_t{address} + size;
-    return address >= MockProbe::RamBase
-        && end <= std::uint64_t{MockProbe::RamBase} + MockProbe::RamSize;
-}
+// Sections closer than this become one block, so that reading over the padding
+// between them works as on a real chip.
+constexpr std::uint32_t MaxPadding = 1024;
+
+// Larger regions cannot be real memory of a microcontroller.
+constexpr std::uint32_t MaxRegionSize = 64 * 1024 * 1024;
+
+constexpr auto MoveInterval = std::chrono::milliseconds(100);
 
 bool isFpComp(std::uint32_t address)
 {
@@ -29,8 +34,36 @@ bool isFpComp(std::uint32_t address)
 } // namespace
 
 MockProbe::MockProbe()
-    : m_ram(RamSize, 0)
+    : MockProbe({MemoryRegion{.range = {RamBase, RamSize}}})
 {
+}
+
+MockProbe::MockProbe(const std::vector<MemoryRegion> &regions,
+                     std::vector<MovingValue> movingValues)
+    : m_movingValues(std::move(movingValues))
+{
+    std::vector<const MemoryRegion *> sorted;
+    for (const MemoryRegion &region : regions) {
+        const std::uint64_t end = std::uint64_t{region.range.address} + region.range.size;
+        if (region.range.size <= MaxRegionSize && end <= 0xFFFFF000) {
+            sorted.push_back(&region);
+        }
+    }
+    std::sort(sorted.begin(), sorted.end(), [](const MemoryRegion *a, const MemoryRegion *b) {
+        return a->range.address < b->range.address;
+    });
+
+    for (const MemoryRegion *region : sorted) {
+        const std::uint32_t start = region->range.address & ~3u;
+        const std::uint32_t end = (region->range.address + region->range.size + 3) & ~3u;
+        if (m_ram.empty() || start > m_ram.back().base + m_ram.back().bytes.size() + MaxPadding) {
+            m_ram.push_back({.base = start});
+        }
+        Ram &ram = m_ram.back();
+        ram.bytes.resize(std::max<std::size_t>(ram.bytes.size(), end - ram.base));
+        std::copy(region->data.begin(), region->data.end(),
+                  ram.bytes.begin() + (region->range.address - ram.base));
+    }
 }
 
 ProbeStatus MockProbe::connect()
@@ -65,6 +98,7 @@ ProbeStatus MockProbe::readMem32(std::uint32_t address, std::span<std::uint32_t>
     if (const ProbeStatus status = checkAccess(address, 4); status != ProbeStatus::Ok) {
         return status;
     }
+    moveValues();
     for (std::uint32_t &word : words) {
         if (const ProbeStatus status = readWord(address, word); status != ProbeStatus::Ok) {
             return status;
@@ -117,21 +151,34 @@ ProbeStatus MockProbe::checkAccess(std::uint32_t address, std::uint32_t size) co
     return address % size == 0 ? ProbeStatus::Ok : ProbeStatus::Misaligned;
 }
 
+std::uint8_t *MockProbe::ramAt(std::uint32_t address, std::uint32_t size)
+{
+    for (Ram &ram : m_ram) {
+        // 64-bit math, so an address near the top of the map cannot wrap around.
+        if (address >= ram.base
+            && std::uint64_t{address} + size <= std::uint64_t{ram.base} + ram.bytes.size()) {
+            return &ram.bytes[address - ram.base];
+        }
+    }
+    return nullptr;
+}
+
 ProbeStatus MockProbe::writeRam(std::uint32_t address, std::uint32_t value, std::uint32_t size)
 {
     if (const ProbeStatus status = checkAccess(address, size); status != ProbeStatus::Ok) {
         return status;
     }
-    if (!inRam(address, size)) {
+    std::uint8_t *bytes = ramAt(address, size);
+    if (!bytes) {
         return ProbeStatus::BusFault;
     }
     for (std::uint32_t i = 0; i < size; ++i) {
-        m_ram[address - RamBase + i] = static_cast<std::uint8_t>(value >> (8 * i));
+        bytes[i] = static_cast<std::uint8_t>(value >> (8 * i));
     }
     return ProbeStatus::Ok;
 }
 
-ProbeStatus MockProbe::readWord(std::uint32_t address, std::uint32_t &value) const
+ProbeStatus MockProbe::readWord(std::uint32_t address, std::uint32_t &value)
 {
     if (address == dhcsr::Address) {
         // Core register transfers complete at once, so S_REGRDY is always set.
@@ -146,12 +193,13 @@ ProbeStatus MockProbe::readWord(std::uint32_t address, std::uint32_t &value) con
         value = m_fpComp[(address - fpb::Comp0Address) / 4];
         return ProbeStatus::Ok;
     }
-    if (!inRam(address, 4)) {
+    const std::uint8_t *bytes = ramAt(address, 4);
+    if (!bytes) {
         return ProbeStatus::BusFault;
     }
     value = 0;
     for (std::uint32_t i = 0; i < 4; ++i) {
-        value |= std::uint32_t{m_ram[address - RamBase + i]} << (8 * i);
+        value |= std::uint32_t{bytes[i]} << (8 * i);
     }
     return ProbeStatus::Ok;
 }
@@ -175,5 +223,31 @@ void MockProbe::writeDhcsr(std::uint32_t value)
     const bool stepped = wasHalted && (value & dhcsr::CStep);
     if ((value & dhcsr::CHalt) || stepped) {
         m_dhcsr |= dhcsr::CHalt | dhcsr::SHalt;
+    }
+}
+
+void MockProbe::moveValues()
+{
+    if (m_movingValues.empty() || (m_dhcsr & dhcsr::SHalt)) {
+        return;
+    }
+    for (const Clock::time_point now = Clock::now(); now - m_lastMove >= MoveInterval;) {
+        // After a long pause go on from now instead of catching up.
+        m_lastMove = now - m_lastMove > 10 * MoveInterval ? now : m_lastMove + MoveInterval;
+        ++m_moveCount;
+
+        for (const MovingValue &moving : m_movingValues) {
+            std::uint32_t value = 0;
+            if (readWord(moving.address, value) != ProbeStatus::Ok) {
+                continue;
+            }
+            if (moving.kind == TypeKind::Float) {
+                const float step = std::cos(static_cast<float>(m_moveCount) * 0.1f) * 0.1f;
+                value = std::bit_cast<std::uint32_t>(std::bit_cast<float>(value) + step);
+            } else {
+                ++value;
+            }
+            writeRam(moving.address, value, 4);
+        }
     }
 }

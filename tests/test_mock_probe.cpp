@@ -34,6 +34,9 @@ private slots:
     void fpbCtrlNeedsKey();
     void fpbStoresComparators();
 
+    void usesProgramMemory();
+    void movingValuesChange();
+
 private:
     std::uint32_t read(std::uint32_t address);
     void write(std::uint32_t address, std::uint32_t value);
@@ -208,6 +211,31 @@ void TestMockProbe::fpbStoresComparators()
     std::array<std::uint32_t, 1> word{};
     QCOMPARE(m_probe->readMem32(fpb::compAddress(MockProbe::BreakpointCount), word),
              ProbeStatus::BusFault);
+}
+
+void TestMockProbe::usesProgramMemory()
+{
+    // Two sections with padding between them, and a distant one.
+    MockProbe probe({{.range = {0x08000000, 3}, .data = {1, 2, 3}},
+                     {.range = {0x08000008, 4}, .data = {4, 5, 6, 7}},
+                     {.range = {0xD0000000, 4}}});
+    QCOMPARE(probe.connect(), ProbeStatus::Ok);
+    std::array<std::uint32_t, 3> words{};
+    QCOMPARE(probe.readMem32(0x08000000, words), ProbeStatus::Ok);
+    QCOMPARE(words, (std::array<std::uint32_t, 3>{0x00030201, 0, 0x07060504}));
+    QCOMPARE(probe.writeMem32(0xD0000000, 1), ProbeStatus::Ok);
+    QCOMPARE(probe.writeMem32(MockProbe::RamBase, 1), ProbeStatus::BusFault);
+}
+
+void TestMockProbe::movingValuesChange()
+{
+    MockProbe probe({{.range = {MockProbe::RamBase, 8}}}, {{MockProbe::RamBase}});
+    QCOMPARE(probe.connect(), ProbeStatus::Ok);
+    QCOMPARE(probe.writeMem32(MockProbe::RamBase, 1000), ProbeStatus::Ok);
+    std::array<std::uint32_t, 2> words{};
+    QTRY_VERIFY(probe.readMem32(MockProbe::RamBase, words) == ProbeStatus::Ok && words[0] > 1000);
+    QVERIFY(words[0] < 1100);
+    QCOMPARE(words[1], 0u);
 }
 
 QTEST_GUILESS_MAIN(TestMockProbe)

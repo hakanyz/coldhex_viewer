@@ -1,0 +1,306 @@
+#include "core/ElfSymbolParser.h"
+#include "core/MockProbe.h"
+#include "ui/MainWindow.h"
+#include "ui/WatchTreeModel.h"
+#include "ui/WatchView.h"
+
+#include <QAbstractItemModelTester>
+#include <QAction>
+#include <QLineEdit>
+#include <QPlainTextEdit>
+#include <QSignalSpy>
+#include <QtTest>
+
+using Symbols = std::shared_ptr<const ElfSymbols>;
+
+// The watch tree on its own, and the whole window working on the mock probe.
+class TestWatchModel : public QObject
+{
+    Q_OBJECT
+
+private slots:
+    void initTestCase();
+
+    void showsStructAsTree();
+    void addsVariableOnce();
+    void removesByAnyRow();
+    void updatesValuesAndHighlights();
+    void editsOnlyWhenLive();
+    void formatAppliesToChildren();
+    void showsUnreadableMemory();
+    void groupsLargeArrays();
+    void keepsListAfterRebuild();
+    void editorKeepsTypedText();
+
+    void windowShowsAndWritesValues();
+
+private:
+    QModelIndex add(WatchTreeModel &model, const char *name)
+    {
+        return model.addVariable(*m_symbols->findVariable(name));
+    }
+    static QModelIndex child(const QModelIndex &parent, const char *name)
+    {
+        for (int row = 0; row < parent.model()->rowCount(parent); ++row) {
+            const QModelIndex index = parent.model()->index(row, 0, parent);
+            if (index.data() == QLatin1String(name)) {
+                return index;
+            }
+        }
+        return {};
+    }
+    static QString value(const QModelIndex &row)
+    {
+        return row.siblingAtColumn(WatchTreeModel::ValueColumn).data().toString();
+    }
+
+    Symbols m_symbols;
+};
+
+void TestWatchModel::initTestCase()
+{
+    m_symbols = ElfSymbolParser::parse(COLDHEX_FIXTURE_DIR "/sample.elf").symbols;
+    QVERIFY(m_symbols);
+}
+
+void TestWatchModel::showsStructAsTree()
+{
+    WatchTreeModel model;
+    QAbstractItemModelTester tester(&model, QAbstractItemModelTester::FailureReportingMode::QtTest);
+    model.setSymbols(m_symbols);
+    const QModelIndex sensor = add(model, "g_sensor");
+    QCOMPARE(sensor.data().toString(), "g_sensor");
+    QCOMPARE(value(sensor), "{...}");
+    QCOMPARE(model.rowCount(sensor), 7);
+
+    const QModelIndex y = child(child(sensor, "position"), "y");
+    QVERIFY(y.isValid());
+    QCOMPARE(y.siblingAtColumn(WatchTreeModel::TypeColumn).data().toString(), "float");
+    QCOMPARE(y.siblingAtColumn(WatchTreeModel::AddressColumn).data().toString(), "0x20000020");
+    QCOMPARE(value(child(sensor, "samples")), "[4]");
+    QCOMPARE(child(sensor, "channel").siblingAtColumn(WatchTreeModel::TypeColumn).data().toString(),
+             "uint32_t : 5");
+    QCOMPARE(add(model, "s_local_counter").data().toString(), "s_local_counter (update)");
+}
+
+void TestWatchModel::addsVariableOnce()
+{
+    WatchTreeModel model;
+    model.setSymbols(m_symbols);
+    const QModelIndex first = add(model, "g_u8");
+    add(model, "g_i32");
+    QCOMPARE(add(model, "g_u8"), first);
+    QCOMPARE(model.rowCount(), 2);
+}
+
+void TestWatchModel::removesByAnyRow()
+{
+    WatchTreeModel model;
+    QAbstractItemModelTester tester(&model, QAbstractItemModelTester::FailureReportingMode::QtTest);
+    model.setSymbols(m_symbols);
+    add(model, "g_u8");
+    const QModelIndex sensor = add(model, "g_sensor");
+    add(model, "g_i32");
+    model.setVisibleRows({child(sensor, "id")});
+    // Two members of one variable remove it once.
+    model.removeVariables({child(sensor, "id"), child(sensor, "mode")});
+    QCOMPARE(model.rowCount(), 2);
+    QCOMPARE(model.index(1, 0).data().toString(), "g_i32");
+    model.applySnapshot({}); // must not touch the removed rows
+}
+
+void TestWatchModel::updatesValuesAndHighlights()
+{
+    WatchTreeModel model;
+    model.setSymbols(m_symbols);
+    model.setLive(true);
+    const QModelIndex row = add(model, "g_u8");
+    const QModelIndex cell = row.siblingAtColumn(WatchTreeModel::ValueColumn);
+    QCOMPARE(model.setVisibleRows({row}), (std::vector<MemoryRange>{{0x20000008, 1}}));
+
+    QSignalSpy changes(&model, &QAbstractItemModel::dataChanged);
+    model.applySnapshot({{.address = 0x20000008, .bytes = {5, 0, 0, 0}}});
+    QCOMPARE(value(row), "5");
+    QCOMPARE(changes.size(), 1);
+    QVERIFY(!cell.data(Qt::BackgroundRole).isValid()); // the first value is not a change
+
+    model.applySnapshot({{.address = 0x20000008, .bytes = {5, 9, 9, 9}}});
+    QCOMPARE(changes.size(), 1); // only neighbours changed
+
+    model.applySnapshot({{.address = 0x20000008, .bytes = {6, 0, 0, 0}}});
+    QCOMPARE(value(row), "6");
+    QVERIFY(cell.data(Qt::BackgroundRole).isValid());
+    QTRY_VERIFY(!cell.data(Qt::BackgroundRole).isValid());
+}
+
+void TestWatchModel::editsOnlyWhenLive()
+{
+    WatchTreeModel model;
+    model.setSymbols(m_symbols);
+    const QModelIndex row = add(model, "g_i32");
+    const QModelIndex cell = row.siblingAtColumn(WatchTreeModel::ValueColumn);
+    model.setVisibleRows({row});
+    model.applySnapshot({{.address = 0x2000000C, .bytes = {1, 0, 0, 0}}});
+    QVERIFY(!(model.flags(cell) & Qt::ItemIsEditable));
+
+    model.setLive(true);
+    QVERIFY(model.flags(cell) & Qt::ItemIsEditable);
+    QSignalSpy writes(&model, &WatchTreeModel::writeRequested);
+    QSignalSpy rejected(&model, &WatchTreeModel::inputRejected);
+    QVERIFY(model.setData(cell, "-2", Qt::EditRole));
+    QCOMPARE(writes.size(), 1);
+    QCOMPARE(writes[0].at(0).value<ValueWrite>().bytes,
+             (std::vector<std::uint8_t>{0xFE, 0xFF, 0xFF, 0xFF}));
+    QVERIFY(!model.setData(cell, "many", Qt::EditRole));
+    QCOMPARE(writes.size(), 1);
+    QCOMPARE(rejected.size(), 1);
+}
+
+void TestWatchModel::formatAppliesToChildren()
+{
+    WatchTreeModel model;
+    model.setSymbols(m_symbols);
+    const QModelIndex matrix = add(model, "g_matrix");
+    model.setFormat(matrix, NumberFormat::Hex);
+    const QModelIndex element = child(child(matrix, "[1]"), "[2]");
+    QCOMPARE(element.siblingAtColumn(WatchTreeModel::FormatColumn).data().toString(), "Hex");
+    model.setVisibleRows({element});
+    model.applySnapshot({{.address = 0x2000003C, .bytes = {0, 0, 0x1F, 0}}});
+    QCOMPARE(value(element), "0x001F");
+}
+
+void TestWatchModel::showsUnreadableMemory()
+{
+    WatchTreeModel model;
+    model.setSymbols(m_symbols);
+    const QModelIndex row = add(model, "g_u8");
+    model.setVisibleRows({row});
+    model.applySnapshot({{.address = 0x20000008, .status = ProbeStatus::BusFault}});
+    QCOMPARE(value(row), "<cannot read>");
+}
+
+void TestWatchModel::groupsLargeArrays()
+{
+    // void, uint8_t, and an array of 25 000 bytes
+    std::vector<TypeInfo> types(3);
+    types[1] = {.kind = TypeKind::UnsignedInt, .name = "uint8_t", .size = 1};
+    types[2] = {.kind = TypeKind::Array, .name = "uint8_t[25000]", .size = 25000,
+                .elementType = 1, .elementCount = 25000};
+    const Variable buffer{.node = {.name = "buffer", .address = 0x20000000, .type = 2}};
+    const auto symbols = std::make_shared<const ElfSymbols>(
+        types, std::vector{buffer}, std::vector<std::string>{}, std::vector<LineRow>{},
+        std::vector<MemoryRegion>{});
+
+    WatchTreeModel model;
+    model.setSymbols(symbols);
+    const QModelIndex root = model.addVariable(buffer);
+    QCOMPARE(model.rowCount(root), 3);
+    const QModelIndex last = child(root, "[20000..24999]");
+    QVERIFY(last.isValid());
+    QCOMPARE(model.rowCount(last), 50);
+    const QModelIndex inner = child(last, "[24900..24999]");
+    QCOMPARE(model.rowCount(inner), 100);
+    const QModelIndex element = child(inner, "[24999]");
+    QCOMPARE(model.setVisibleRows({element}),
+             (std::vector<MemoryRange>{{0x20000000 + 24999, 1}}));
+}
+
+void TestWatchModel::keepsListAfterRebuild()
+{
+    WatchTreeModel model;
+    WatchView view;
+    view.setWatchModel(&model);
+    model.setSymbols(m_symbols);
+    const QModelIndex sensor = add(model, "g_sensor");
+    view.expand(sensor);
+    model.setFormat(child(sensor, "id"), NumberFormat::Hex);
+    add(model, "g_u8");
+
+    // A build without these variables, then one that has them again.
+    model.setSymbols(ElfSymbolParser::parse(COLDHEX_FIXTURE_DIR "/sample_cpp.elf").symbols);
+    QCOMPARE(model.rowCount(), 2);
+    QCOMPARE(value(model.index(0, 0)), "<not in this build>");
+    QCOMPARE(model.rowCount(model.index(0, 0)), 0);
+
+    model.setSymbols(m_symbols);
+    QCOMPARE(model.rowCount(model.index(0, 0)), 7);
+    QCOMPARE(value(model.index(0, 0)), "{...}");
+
+    // An ordinary rebuild keeps expanded rows and formats too.
+    view.expand(model.index(0, 0));
+    model.setFormat(child(model.index(0, 0), "id"), NumberFormat::Hex);
+    model.setSymbols(m_symbols);
+    QVERIFY(view.isExpanded(model.index(0, 0)));
+    QCOMPARE(child(model.index(0, 0), "id")
+                 .siblingAtColumn(WatchTreeModel::FormatColumn).data().toString(), "Hex");
+}
+
+void TestWatchModel::editorKeepsTypedText()
+{
+    WatchTreeModel model;
+    WatchView view;
+    view.setWatchModel(&model);
+    model.setSymbols(m_symbols);
+    model.setLive(true);
+    const QModelIndex row = add(model, "g_u8");
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    model.setVisibleRows({row});
+    model.applySnapshot({{.address = 0x20000008, .bytes = {5, 0, 0, 0}}});
+
+    view.edit(row.siblingAtColumn(WatchTreeModel::ValueColumn));
+    auto *editor = view.findChild<QLineEdit *>();
+    QVERIFY(editor);
+    QCOMPARE(editor->text(), "5");
+    editor->selectAll();
+    QTest::keyClicks(editor, "77");
+    model.setVisibleRows({row});
+    model.applySnapshot({{.address = 0x20000008, .bytes = {6, 0, 0, 0}}});
+    QCOMPARE(editor->text(), "77");
+
+    QSignalSpy writes(&model, &WatchTreeModel::writeRequested);
+    QTest::keyClick(editor, Qt::Key_Return);
+    QTRY_COMPARE(writes.size(), 1);
+    QCOMPARE(writes[0].at(0).value<ValueWrite>().bytes, (std::vector<std::uint8_t>{77}));
+}
+
+void TestWatchModel::windowShowsAndWritesValues()
+{
+    MainWindow window;
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto *symbols = window.findChild<QTreeView *>("symbols");
+    auto *watch = window.findChild<WatchView *>("watch");
+    auto *console = window.findChild<QPlainTextEdit *>("console");
+    const auto trigger = [&](const char *text) {
+        for (QAction *action : window.findChildren<QAction *>()) {
+            if (action->text() == QLatin1String(text)) {
+                action->trigger();
+                return;
+            }
+        }
+        QFAIL(text);
+    };
+
+    window.openElf(COLDHEX_FIXTURE_DIR "/sample.elf");
+    QTRY_COMPARE(symbols->model()->rowCount(), 10);
+    window.findChild<QLineEdit *>("filter")->setText("G_U8");
+    QCOMPARE(symbols->model()->rowCount(), 1);
+    symbols->selectAll();
+    trigger("Add");
+    QCOMPARE(watch->model()->rowCount(), 1);
+
+    trigger("Connect");
+    const auto cell = [&] { return watch->model()->index(0, WatchTreeModel::ValueColumn); };
+    QTRY_COMPARE(cell().data().toString(), "18"); // the initial value in the file
+
+    QVERIFY(watch->model()->setData(cell(), "0x2A"));
+    QTRY_COMPARE(cell().data().toString(), "42");
+
+    trigger("Disconnect");
+    QTRY_VERIFY(console->toPlainText().contains("Not connected"));
+    QVERIFY(!(cell().flags() & Qt::ItemIsEditable));
+}
+
+QTEST_MAIN(TestWatchModel)
+#include "test_watch_model.moc"
