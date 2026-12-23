@@ -216,7 +216,8 @@ std::shared_ptr<const ElfSymbols> DwarfReader::read()
         return nullptr;
     }
     return std::make_shared<const ElfSymbols>(std::move(m_types), std::move(m_variables),
-                                              std::move(m_files), std::move(m_rows));
+                                              std::move(m_files), std::move(m_rows),
+                                              m_image.regions());
 }
 
 bool DwarfReader::check(int result, Dwarf_Error &error) const

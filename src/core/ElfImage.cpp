@@ -13,6 +13,8 @@ constexpr std::uint8_t LittleEndian = 1;
 constexpr std::uint16_t TypeExecutable = 2;
 constexpr std::uint16_t MachineArm = 40;
 
+constexpr std::uint32_t TypeNoBits = 8;
+
 constexpr std::uint32_t FlagWrite = 0x1;
 constexpr std::uint32_t FlagAlloc = 0x2;
 constexpr std::uint32_t FlagExec = 0x4;
@@ -39,6 +41,7 @@ bool readBytes(std::istream &stream, std::array<std::uint8_t, Size> &bytes)
 ElfImage::Status ElfImage::read(std::istream &stream)
 {
     m_sections.clear();
+    m_regions.clear();
 
     std::array<std::uint8_t, HeaderSize> header{};
     if (!readBytes(stream, header) || std::memcmp(header.data(), "\x7f" "ELF", 4) != 0) {
@@ -69,10 +72,36 @@ ElfImage::Status ElfImage::read(std::istream &stream)
             m_sections.push_back({.address = get32(&entry[12]),
                                   .size = size,
                                   .writable = (flags & FlagWrite) != 0,
-                                  .executable = (flags & FlagExec) != 0});
+                                  .executable = (flags & FlagExec) != 0,
+                                  .fileOffset = get32(&entry[16]),
+                                  .hasContent = get32(&entry[4]) != TypeNoBits});
         }
     }
-    return Status::Ok;
+    return readContent(stream) ? Status::Ok : Status::Truncated;
+}
+
+bool ElfImage::readContent(std::istream &stream)
+{
+    stream.seekg(0, std::ios::end);
+    const auto fileSize = static_cast<std::uint64_t>(stream.tellg());
+
+    for (const Section &section : m_sections) {
+        MemoryRegion region{.range = {section.address, section.size}};
+        if (section.hasContent) {
+            // Checked first: a damaged size must not allocate gigabytes.
+            if (std::uint64_t{section.fileOffset} + section.size > fileSize) {
+                return false;
+            }
+            region.data.resize(section.size);
+            stream.seekg(section.fileOffset);
+            stream.read(reinterpret_cast<char *>(region.data.data()), section.size);
+            if (!stream) {
+                return false;
+            }
+        }
+        m_regions.push_back(std::move(region));
+    }
+    return true;
 }
 
 const ElfImage::Section *ElfImage::sectionAt(std::uint32_t address) const

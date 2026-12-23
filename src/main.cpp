@@ -1,11 +1,22 @@
 #include "ui/MainWindow.h"
+#include "ui/Theme.h"
 
 #include <QApplication>
 
 int main(int argc, char *argv[])
 {
-    QApplication a(argc, argv);
-    MainWindow w;
-    w.show();
-    return QCoreApplication::exec();
+    QApplication application(argc, argv);
+    QApplication::setApplicationName(QStringLiteral("ColdHex Viewer"));
+    QApplication::setApplicationVersion(QStringLiteral(COLDHEX_VERSION));
+    theme::apply(application);
+
+    MainWindow window;
+    window.show();
+
+    // An .elf file can be given on the command line.
+    const QStringList arguments = QApplication::arguments();
+    if (arguments.size() > 1) {
+        window.openElf(arguments.at(1));
+    }
+    return QApplication::exec();
 }

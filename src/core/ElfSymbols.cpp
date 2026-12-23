@@ -13,11 +13,13 @@ auto breakpointKey(const LineMapping &mapping)
 } // namespace
 
 ElfSymbols::ElfSymbols(std::vector<TypeInfo> types, std::vector<Variable> variables,
-                       std::vector<std::string> sourceFiles, std::vector<LineRow> rows)
+                       std::vector<std::string> sourceFiles, std::vector<LineRow> rows,
+                       std::vector<MemoryRegion> regions)
     : m_types(std::move(types))
     , m_variables(std::move(variables))
     , m_sourceFiles(std::move(sourceFiles))
     , m_rows(std::move(rows))
+    , m_regions(std::move(regions))
 {
     std::stable_sort(m_variables.begin(), m_variables.end(),
                      [](const Variable &a, const Variable &b) { return a.node.name < b.node.name; });
