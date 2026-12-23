@@ -25,6 +25,11 @@ PollingWorker::~PollingWorker()
     }
 }
 
+void PollingWorker::findProbes()
+{
+    emit probesFound(listProbes());
+}
+
 void PollingWorker::start(const ProbeFactory &createProbe)
 {
     stop();
@@ -35,6 +40,14 @@ void PollingWorker::start(const ProbeFactory &createProbe)
         return;
     }
     setState(State::Connected);
+
+    Snapshot cpuid;
+    if (readBlocks(cpuid, {{cortexm::cpuid::Address, 4}}) == ProbeStatus::Ok
+        && cpuid[0].status == ProbeStatus::Ok) {
+        const std::vector<std::uint8_t> &bytes = cpuid[0].bytes;
+        emit targetFound(m_probe->idcode(), bytes[0] | (bytes[1] << 8) | (bytes[2] << 16)
+                                                | (quint32{bytes[3]} << 24));
+    }
     m_timer.start(m_interval);
 }
 
@@ -76,24 +89,16 @@ void PollingWorker::poll()
         m_timer.start(m_interval);
     }
 
-    if (m_paused || m_blocks.empty()) {
-        // Still touch the target, so that a lost link is noticed.
-        MemoryBlock block{.address = cortexm::dhcsr::Address};
-        handleLinkLoss(readBlock(block, 4));
-        return;
-    }
-
+    // Without anything to read, still touch the target, so that a lost link is
+    // noticed.
+    const bool idle = m_paused || m_blocks.empty();
     Snapshot snapshot;
-    snapshot.reserve(m_blocks.size());
-    for (const MemoryRange &range : m_blocks) {
-        MemoryBlock block{.address = range.address};
-        block.status = readBlock(block, range.size);
-        if (handleLinkLoss(block.status)) {
-            return;
-        }
-        snapshot.push_back(std::move(block));
+    const ProbeStatus status
+        = readBlocks(snapshot, idle ? std::vector<MemoryRange>{{cortexm::dhcsr::Address, 4}}
+                                    : m_blocks);
+    if (!handleLinkLoss(status) && !idle) {
+        emit snapshotReady(snapshot);
     }
-    emit snapshotReady(snapshot);
 }
 
 void PollingWorker::write(const ValueWrite &write)
@@ -119,7 +124,7 @@ void PollingWorker::setState(State state)
 
 bool PollingWorker::handleLinkLoss(ProbeStatus status)
 {
-    if (status != ProbeStatus::LinkLost && status != ProbeStatus::NotConnected) {
+    if (!IProbe::isConnectionError(status)) {
         return false;
     }
     m_probe->disconnect();
@@ -128,20 +133,37 @@ bool PollingWorker::handleLinkLoss(ProbeStatus status)
     return true;
 }
 
-// `size` and the address are multiples of 4.
-ProbeStatus PollingWorker::readBlock(MemoryBlock &block, std::uint32_t size)
+ProbeStatus PollingWorker::readBlocks(Snapshot &blocks, const std::vector<MemoryRange> &ranges)
 {
-    std::vector<std::uint32_t> words(size / 4);
-    const ProbeStatus status = m_probe->readMem32(block.address, words);
-    if (status == ProbeStatus::Ok) {
-        block.bytes.reserve(size);
-        for (const std::uint32_t word : words) {
-            for (int shift = 0; shift < 32; shift += 8) {
-                block.bytes.push_back(static_cast<std::uint8_t>(word >> shift));
+    std::size_t wordCount = 0;
+    for (const MemoryRange &range : ranges) {
+        wordCount += range.size / 4;
+    }
+    std::vector<std::uint32_t> words(wordCount);
+    std::vector<BlockRead> reads;
+    std::span<std::uint32_t> rest(words);
+    for (const MemoryRange &range : ranges) {
+        reads.push_back({.address = range.address, .words = rest.first(range.size / 4)});
+        rest = rest.subspan(range.size / 4);
+    }
+
+    const ProbeStatus result = m_probe->readBlocks(reads);
+    if (result != ProbeStatus::Ok) {
+        return result;
+    }
+    for (const BlockRead &read : reads) {
+        MemoryBlock block{.address = read.address, .status = read.status};
+        if (read.status == ProbeStatus::Ok) {
+            block.bytes.reserve(read.words.size() * 4);
+            for (const std::uint32_t word : read.words) {
+                for (int shift = 0; shift < 32; shift += 8) {
+                    block.bytes.push_back(static_cast<std::uint8_t>(word >> shift));
+                }
             }
         }
+        blocks.push_back(std::move(block));
     }
-    return status;
+    return ProbeStatus::Ok;
 }
 
 ProbeStatus PollingWorker::writeBytes(const ValueWrite &write)
@@ -154,9 +176,13 @@ ProbeStatus PollingWorker::writeBytes(const ValueWrite &write)
     if (std::any_of(write.mask.begin(), write.mask.end(),
                     [](std::uint8_t mask) { return mask != 0xFF; })) {
         const MemoryRange range = planReads({{write.address, size}}).at(0);
-        MemoryBlock block{.address = range.address};
-        if (const ProbeStatus status = readBlock(block, range.size); status != ProbeStatus::Ok) {
+        Snapshot blocks;
+        if (const ProbeStatus status = readBlocks(blocks, {range}); status != ProbeStatus::Ok) {
             return status;
+        }
+        const MemoryBlock &block = blocks[0];
+        if (block.status != ProbeStatus::Ok) {
+            return block.status;
         }
         for (std::uint32_t i = 0; i < size; ++i) {
             const std::uint8_t old = block.bytes[write.address - range.address + i];

@@ -2,6 +2,7 @@
 #define COLDHEX_WORKER_POLLINGWORKER_H
 
 #include "core/Memory.h"
+#include "core/ProbeList.h"
 #include "core/ValueFormat.h"
 
 #include <QObject>
@@ -31,6 +32,8 @@ public:
     ~PollingWorker() override;
 
 public slots:
+    // Searches USB and answers with probesFound().
+    void findProbes();
     // Replaces the current probe, if there is one.
     void start(const ProbeFactory &createProbe);
     void stop();
@@ -41,15 +44,19 @@ public slots:
     void write(const ValueWrite &write);
 
 signals:
+    void probesFound(const std::vector<ProbeInfo> &probes);
     void stateChanged(PollingWorker::State state);
     void connectFailed(ProbeStatus status);
+    // After connecting. `idcode` is 0 for a probe without debug port.
+    void targetFound(quint32 idcode, quint32 cpuid);
     void snapshotReady(const Snapshot &snapshot);
     void writeFailed(quint32 address, ProbeStatus status);
 
 private:
     void poll();
     void setState(State state);
-    ProbeStatus readBlock(MemoryBlock &block, std::uint32_t size);
+    // Fills blocks whose size is given in `ranges`, all in whole words.
+    ProbeStatus readBlocks(Snapshot &blocks, const std::vector<MemoryRange> &ranges);
     ProbeStatus writeBytes(const ValueWrite &write);
     // Handles a lost link; returns true if that was the reason.
     bool handleLinkLoss(ProbeStatus status);

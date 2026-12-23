@@ -185,6 +185,10 @@ ProbeStatus MockProbe::readWord(std::uint32_t address, std::uint32_t &value)
         value = m_dhcsr | dhcsr::SRegRdy;
         return ProbeStatus::Ok;
     }
+    if (address == cpuid::Address) {
+        value = cpuid::CortexM4;
+        return ProbeStatus::Ok;
+    }
     if (address == fpb::CtrlAddress) {
         value = FpCtrlNumCode | (m_fpbEnabled ? fpb::CtrlEnable : 0);
         return ProbeStatus::Ok;

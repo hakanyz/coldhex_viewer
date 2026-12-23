@@ -1,12 +1,21 @@
 # Core layer: no Qt dependency, so it can be tested headless.
 add_library(coldhex_core STATIC
+    core/BulkTransport.cpp
+    core/BulkTransport.h
+    core/CmsisDapProbe.cpp
+    core/CmsisDapProbe.h
     core/CortexMRegisters.h
+    core/DapLink.cpp
+    core/DapLink.h
     core/ElfImage.cpp
     core/ElfImage.h
     core/ElfSymbolParser.cpp
     core/ElfSymbolParser.h
     core/ElfSymbols.cpp
     core/ElfSymbols.h
+    core/HidTransport.cpp
+    core/HidTransport.h
+    core/IDapTransport.h
     core/IProbe.h
     core/Memory.cpp
     core/Memory.h
@@ -14,6 +23,8 @@ add_library(coldhex_core STATIC
     core/MockProbe.h
     core/PlatformFile.cpp
     core/PlatformFile.h
+    core/ProbeList.cpp
+    core/ProbeList.h
     core/Types.h
     core/ValueFormat.cpp
     core/ValueFormat.h
