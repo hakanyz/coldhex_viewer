@@ -1,17 +1,10 @@
 /*
- * Source of sample.elf, the firmware image used by the ELF/DWARF tests.
+ * Source of sample.elf and sample_dwarf4.elf, used by the ELF/DWARF tests.
  *
  * It never runs on a target. It only provides one variable of every kind the
- * parser has to understand. sample.elf is committed, so building the project
- * does not need an ARM compiler. After a change here, rebuild it in this folder:
- *
- *   arm-none-eabi-gcc -mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16 \
- *     -mfloat-abi=hard -std=c11 -Og -g -gdwarf-5 -ffreestanding -nostdlib \
- *     -fno-common "-ffile-prefix-map=$PWD=." -Wl,--build-id=none \
- *     -Wl,-Ttext=0x08000000 -Wl,-Tdata=0x20000000 -Wl,-e,Reset_Handler \
- *     sample.c -o sample.elf
- *
- * The prefix map keeps local paths out of the file.
+ * parser has to understand. The .elf files are committed, so building the
+ * project does not need an ARM compiler. After a change here, rebuild them with
+ * build_fixtures.sh. The tests refer to line numbers of this file.
  */
 #include <stdint.h>
 

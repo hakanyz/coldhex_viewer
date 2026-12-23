@@ -1,9 +1,18 @@
 # Core layer: no Qt dependency, so it can be tested headless.
 add_library(coldhex_core STATIC
     core/CortexMRegisters.h
+    core/ElfImage.cpp
+    core/ElfImage.h
+    core/ElfSymbolParser.cpp
+    core/ElfSymbolParser.h
+    core/ElfSymbols.cpp
+    core/ElfSymbols.h
     core/IProbe.h
     core/MockProbe.cpp
     core/MockProbe.h
+    core/PlatformFile.cpp
+    core/PlatformFile.h
+    core/Types.h
 )
 target_include_directories(coldhex_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(coldhex_core
