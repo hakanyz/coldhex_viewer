@@ -1,0 +1,89 @@
+#include "core/ElfImage.h"
+
+#include <array>
+#include <cstring>
+
+namespace {
+
+constexpr std::size_t HeaderSize = 52;
+constexpr std::size_t SectionHeaderSize = 40;
+
+constexpr std::uint8_t Class32 = 1;
+constexpr std::uint8_t LittleEndian = 1;
+constexpr std::uint16_t TypeExecutable = 2;
+constexpr std::uint16_t MachineArm = 40;
+
+constexpr std::uint32_t FlagWrite = 0x1;
+constexpr std::uint32_t FlagAlloc = 0x2;
+constexpr std::uint32_t FlagExec = 0x4;
+
+std::uint16_t get16(const std::uint8_t *data)
+{
+    return static_cast<std::uint16_t>(data[0] | (data[1] << 8));
+}
+
+std::uint32_t get32(const std::uint8_t *data)
+{
+    return get16(data) | (std::uint32_t{get16(data + 2)} << 16);
+}
+
+template<std::size_t Size>
+bool readBytes(std::istream &stream, std::array<std::uint8_t, Size> &bytes)
+{
+    stream.read(reinterpret_cast<char *>(bytes.data()), Size);
+    return stream.good();
+}
+
+} // namespace
+
+ElfImage::Status ElfImage::read(std::istream &stream)
+{
+    m_sections.clear();
+
+    std::array<std::uint8_t, HeaderSize> header{};
+    if (!readBytes(stream, header) || std::memcmp(header.data(), "\x7f" "ELF", 4) != 0) {
+        return Status::NotElf;
+    }
+    if (header[4] != Class32 || header[5] != LittleEndian
+        || get16(&header[16]) != TypeExecutable || get16(&header[18]) != MachineArm) {
+        return Status::Unsupported;
+    }
+
+    const std::uint32_t tableOffset = get32(&header[32]);
+    const std::uint16_t entrySize = get16(&header[46]);
+    const std::uint16_t entryCount = get16(&header[48]);
+    if (entrySize != SectionHeaderSize) {
+        return Status::Truncated;
+    }
+
+    // The table is at the end of the file, so a partly written file fails here.
+    stream.seekg(tableOffset);
+    for (std::uint16_t i = 0; i < entryCount; ++i) {
+        std::array<std::uint8_t, SectionHeaderSize> entry{};
+        if (!readBytes(stream, entry)) {
+            return Status::Truncated;
+        }
+        const std::uint32_t flags = get32(&entry[8]);
+        const std::uint32_t size = get32(&entry[20]);
+        if ((flags & FlagAlloc) && size != 0) {
+            m_sections.push_back({.address = get32(&entry[12]),
+                                  .size = size,
+                                  .writable = (flags & FlagWrite) != 0,
+                                  .executable = (flags & FlagExec) != 0});
+        }
+    }
+    return Status::Ok;
+}
+
+const ElfImage::Section *ElfImage::sectionAt(std::uint32_t address) const
+{
+    if (address == 0) {
+        return nullptr;
+    }
+    for (const Section &section : m_sections) {
+        if (address >= section.address && address - section.address < section.size) {
+            return &section;
+        }
+    }
+    return nullptr;
+}
