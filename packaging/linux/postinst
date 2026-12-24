@@ -1,0 +1,8 @@
+#!/bin/sh
+set -e
+
+# Apply the rule for the probes without a restart.
+if [ "$1" = configure ] && [ -d /run/udev ]; then
+    udevadm control --reload || true
+    udevadm trigger --subsystem-match=usb --subsystem-match=hidraw || true
+fi

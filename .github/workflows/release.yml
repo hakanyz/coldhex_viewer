@@ -1,0 +1,116 @@
+name: Release
+
+# A v* tag builds, tests and publishes the packages. A pull request to master
+# only builds them, so that problems show up before the tag.
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows packages
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.*'
+          arch: win64_mingw
+          tools: 'tools_mingw1310 tools_ninja'
+          cache: true
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --yes --no-progress
+          }
+
+      - name: Build and test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:PATH = "$env:IQTA_TOOLS\mingw1310_64\bin;$env:PATH"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++
+          cmake --build build
+          ctest --test-dir build --output-on-failure
+
+      - name: Package
+        shell: pwsh
+        working-directory: build
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:PATH = "$env:IQTA_TOOLS\mingw1310_64\bin;$env:PATH"
+          # The full path, because another program is called cpack too.
+          $cpack = Join-Path (Split-Path (Get-Command cmake).Source) 'cpack.exe'
+          $iscc = "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe".Replace('\', '/')
+          & $cpack -B packages -D "CPACK_INNOSETUP_EXECUTABLE=$iscc"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: |
+            build/packages/*.zip
+            build/packages/*-setup.exe
+          if-no-files-found: error
+
+  debian:
+    name: Debian 12 package
+    runs-on: ubuntu-latest
+    container: debian:bookworm
+    steps:
+      - name: Install dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates git g++ cmake ninja-build pkg-config qt6-base-dev libgl1-mesa-dev libudev-dev dpkg-dev file
+
+      - uses: actions/checkout@v7
+
+      - name: Build and test
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+          ctest --test-dir build --output-on-failure
+        env:
+          QT_QPA_PLATFORM: offscreen
+
+      - name: Package
+        working-directory: build
+        run: cpack -B packages
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: debian
+          path: build/packages/*.deb
+          if-no-files-found: error
+
+  publish:
+    name: Publish
+    if: github.event_name == 'push'
+    needs: [windows, debian]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: packages
+          merge-multiple: true
+
+      - name: Check that the tag matches the version
+        run: ls packages/coldhex-viewer-"${GITHUB_REF_NAME#v}"-windows-x64.zip
+
+      - name: Create the release
+        run: gh release create "$GITHUB_REF_NAME" packages/* --verify-tag --title "ColdHex Viewer ${GITHUB_REF_NAME#v}" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

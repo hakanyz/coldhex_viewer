@@ -88,6 +88,11 @@ set_target_properties(coldhex_viewer PROPERTIES
 target_compile_definitions(coldhex_viewer PRIVATE COLDHEX_VERSION="${PROJECT_VERSION}")
 target_link_libraries(coldhex_viewer PRIVATE coldhex_ui)
 
-install(TARGETS coldhex_viewer
-    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
-)
+# Icon and version of the .exe file
+if(WIN32)
+    enable_language(RC)
+    string(REPLACE "." "," version_numbers "${PROJECT_VERSION}")
+    configure_file("${PROJECT_SOURCE_DIR}/packaging/windows/coldhex-viewer.rc.in"
+        coldhex-viewer.rc @ONLY)
+    target_sources(coldhex_viewer PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/coldhex-viewer.rc")
+endif()
