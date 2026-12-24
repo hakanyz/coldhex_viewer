@@ -2,6 +2,7 @@
 #define COLDHEX_CORE_EXPRESSION_H
 
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -38,6 +39,9 @@ public:
 
     // Each variable once, written like "ns::object.member[2]".
     const std::vector<std::string> &variables() const { return m_variables; }
+
+    // The variable, if the expression is nothing but one variable.
+    std::optional<std::string> singleVariable() const;
 
     // `values` belong to variables(). The result can be infinite or NaN.
     double evaluate(std::span<const double> values) const;
