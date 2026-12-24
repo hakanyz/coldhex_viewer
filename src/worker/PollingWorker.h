@@ -11,6 +11,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 
 using ProbeFactory = std::function<std::unique_ptr<IProbe>()>;
 using Snapshot = std::vector<MemoryBlock>; // sorted by address
@@ -29,6 +30,13 @@ public:
     };
     Q_ENUM(State)
 
+    enum class ProgramCheck {
+        Same,
+        Different,
+        Unreadable, // nothing differs, but not everything could be read
+    };
+    Q_ENUM(ProgramCheck)
+
     explicit PollingWorker(QObject *parent = nullptr);
     ~PollingWorker() override;
 
@@ -42,7 +50,11 @@ public slots:
     void setPaused(bool paused);
     // What to read in every round.
     void setRanges(const std::vector<MemoryRange> &ranges);
-    void write(const ValueWrite &write);
+    // `change` describes the write; it comes back with the result.
+    void write(const ValueWrite &write, const QString &change = {});
+    // The expected Flash content, see flashContent(). It is compared with the
+    // target now and after every connect. Nothing is compared if it is empty.
+    void setProgram(const std::vector<MemoryRegion> &program);
 
 signals:
     void probesFound(const std::vector<ProbeInfo> &probes);
@@ -52,11 +64,18 @@ signals:
     void targetFound(quint32 idcode, quint32 cpuid);
     // `time` is in seconds since the worker was created.
     void snapshotReady(const Snapshot &snapshot, double time);
-    void writeFailed(quint32 address, ProbeStatus status);
+    void writeDone(const QString &change);
+    void writeFailed(const QString &change, quint32 address, ProbeStatus status);
+    // `address` is the first place that differs or cannot be read.
+    void programChecked(PollingWorker::ProgramCheck result, quint32 address);
 
 private:
     void poll();
     void setState(State state);
+    void startProgramCheck();
+    // Compares one piece, so that polling goes on in between.
+    void checkProgramPiece();
+    void finishProgramCheck(ProgramCheck result, quint32 address);
     // Fills blocks whose size is given in `ranges`, all in whole words.
     ProbeStatus readBlocks(Snapshot &blocks, const std::vector<MemoryRange> &ranges);
     ProbeStatus writeBytes(const ValueWrite &write);
@@ -66,6 +85,11 @@ private:
     std::unique_ptr<IProbe> m_probe;
     std::vector<MemoryRange> m_blocks;
     QTimer m_timer;
+    std::vector<MemoryRegion> m_program;
+    QTimer m_checkTimer; // runs while the program is compared
+    std::size_t m_checkRegion = 0;
+    std::uint32_t m_checkOffset = 0;
+    std::optional<quint32> m_unreadable;
     QElapsedTimer m_clock;
     int m_interval = 50;
     bool m_paused = false;

@@ -19,6 +19,8 @@ inline constexpr QColor Good(0x5C, 0xC9, 0x8A);
 inline constexpr QColor Info(0x4F, 0xA3, 0xE0);
 inline constexpr QColor Warning(0xF2, 0xA9, 0x00);
 inline constexpr QColor Error(0xE5, 0x64, 0x5A);
+inline constexpr QColor Header(0x2B, 0x2D, 0x30); // as QDockWidget::title
+inline constexpr QColor HeaderHover(0x3B, 0x3E, 0x43);
 
 // Easy to tell apart on the dark background.
 const std::vector<QColor> &plotColors();

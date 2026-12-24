@@ -8,15 +8,20 @@ namespace {
 
 constexpr int ReconnectInterval = 1000;
 
+// Short enough not to disturb the fastest sampling rate.
+constexpr std::uint32_t CheckPieceSize = 1024;
+
 } // namespace
 
 PollingWorker::PollingWorker(QObject *parent)
     : QObject(parent)
     , m_timer(this)
+    , m_checkTimer(this)
 {
     m_clock.start();
     m_timer.setTimerType(Qt::PreciseTimer);
     connect(&m_timer, &QTimer::timeout, this, &PollingWorker::poll);
+    connect(&m_checkTimer, &QTimer::timeout, this, &PollingWorker::checkProgramPiece);
 }
 
 PollingWorker::~PollingWorker()
@@ -50,11 +55,13 @@ void PollingWorker::start(const ProbeFactory &createProbe)
                                                 | (quint32{bytes[3]} << 24));
     }
     m_timer.start(m_interval);
+    startProgramCheck();
 }
 
 void PollingWorker::stop()
 {
     m_timer.stop();
+    m_checkTimer.stop();
     if (m_probe) {
         m_probe->disconnect();
         m_probe.reset();
@@ -88,6 +95,7 @@ void PollingWorker::poll()
         }
         setState(State::Connected);
         m_timer.start(m_interval);
+        startProgramCheck(); // it may have been programmed meanwhile
     }
 
     // Without anything to read, still touch the target, so that a lost link is
@@ -105,17 +113,84 @@ void PollingWorker::poll()
     }
 }
 
-void PollingWorker::write(const ValueWrite &write)
+void PollingWorker::write(const ValueWrite &write, const QString &change)
 {
     if (m_state != State::Connected) {
-        emit writeFailed(write.address, ProbeStatus::NotConnected);
+        emit writeFailed(change, write.address, ProbeStatus::NotConnected);
         return;
     }
     const ProbeStatus status = writeBytes(write);
     if (status != ProbeStatus::Ok) {
-        emit writeFailed(write.address, status);
+        emit writeFailed(change, write.address, status);
         handleLinkLoss(status);
+        return;
     }
+    emit writeDone(change);
+}
+
+void PollingWorker::setProgram(const std::vector<MemoryRegion> &program)
+{
+    m_program = program;
+    m_checkTimer.stop();
+    if (m_state == State::Connected) {
+        startProgramCheck();
+    }
+}
+
+void PollingWorker::startProgramCheck()
+{
+    m_checkRegion = 0;
+    m_checkOffset = 0;
+    m_unreadable.reset();
+    if (!m_program.empty()) {
+        m_checkTimer.start(0);
+    }
+}
+
+void PollingWorker::checkProgramPiece()
+{
+    if (m_checkRegion == m_program.size()) {
+        finishProgramCheck(m_unreadable ? ProgramCheck::Unreadable : ProgramCheck::Same,
+                           m_unreadable.value_or(0));
+        return;
+    }
+    const MemoryRegion &region = m_program[m_checkRegion];
+    const std::uint32_t address = region.range.address + m_checkOffset;
+    const std::uint32_t size
+        = std::min(CheckPieceSize - address % CheckPieceSize,
+                   static_cast<std::uint32_t>(region.data.size()) - m_checkOffset);
+    const MemoryRange range = planReads({{address, size}}).at(0);
+    Snapshot blocks;
+    if (handleLinkLoss(readBlocks(blocks, {range}))) {
+        return; // starts again after reconnecting
+    }
+    if (blocks[0].status != ProbeStatus::Ok) {
+        // The rest of the region would most likely fail too.
+        m_unreadable = m_unreadable.value_or(address);
+        ++m_checkRegion;
+        m_checkOffset = 0;
+        return;
+    }
+
+    const auto expected = region.data.begin() + m_checkOffset;
+    const auto actual = blocks[0].bytes.begin() + (address - range.address);
+    const auto difference = std::mismatch(expected, expected + size, actual).first;
+    if (difference != expected + size) {
+        finishProgramCheck(ProgramCheck::Different,
+                           address + static_cast<quint32>(difference - expected));
+        return;
+    }
+    m_checkOffset += size;
+    if (m_checkOffset == region.data.size()) {
+        ++m_checkRegion;
+        m_checkOffset = 0;
+    }
+}
+
+void PollingWorker::finishProgramCheck(ProgramCheck result, quint32 address)
+{
+    m_checkTimer.stop();
+    emit programChecked(result, address);
 }
 
 void PollingWorker::setState(State state)
@@ -131,6 +206,7 @@ bool PollingWorker::handleLinkLoss(ProbeStatus status)
     if (!IProbe::isConnectionError(status)) {
         return false;
     }
+    m_checkTimer.stop();
     m_probe->disconnect();
     setState(State::Reconnecting);
     m_timer.start(ReconnectInterval);

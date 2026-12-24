@@ -24,6 +24,9 @@ private slots:
     void noticesLinkLossWithoutReads();
     void pauseStopsSnapshots();
     void reportsFailedConnection();
+    void reportsWriteResult();
+    void comparesProgram();
+    void comparesProgramAfterReconnect();
 
     void loaderReportsErrors();
     void loaderFollowsRebuild();
@@ -188,6 +191,87 @@ void TestWorker::reportsFailedConnection()
     });
     QCOMPARE(failures.size(), 1);
     QCOMPARE(states.size(), 0);
+}
+
+void TestWorker::reportsWriteResult()
+{
+    PollingWorker worker;
+    QSignalSpy done(&worker, &PollingWorker::writeDone);
+    QSignalSpy failures(&worker, &PollingWorker::writeFailed);
+    worker.write({MockProbe::RamBase, {1}, {0xFF}}, "a: 0 -> 1");
+    QCOMPARE(failures.size(), 1);
+    QCOMPARE(failures[0].at(0).toString(), "a: 0 -> 1");
+    QCOMPARE(failures[0].at(2).value<ProbeStatus>(), ProbeStatus::NotConnected);
+
+    worker.start(factory());
+    worker.write({MockProbe::RamBase, {1}, {0xFF}}, "b: 0 -> 1");
+    QCOMPARE(done.size(), 1);
+    QCOMPARE(done[0].at(0).toString(), "b: 0 -> 1");
+
+    worker.write({0x10000000, {1}, {0xFF}}, "c: 0 -> 1");
+    QCOMPARE(done.size(), 1);
+    QCOMPARE(failures.size(), 2);
+    QCOMPARE(failures[1].at(1).toUInt(), 0x10000000u);
+    QCOMPARE(failures[1].at(2).value<ProbeStatus>(), ProbeStatus::BusFault);
+}
+
+void TestWorker::comparesProgram()
+{
+    using Check = PollingWorker::ProgramCheck;
+    // Starts and ends inside a word, and takes several pieces.
+    std::vector<std::uint8_t> code(5001);
+    for (std::size_t i = 0; i < code.size(); ++i) {
+        code[i] = static_cast<std::uint8_t>(i * 7);
+    }
+    const MemoryRegion program{.range = {0x08000002, 5001}, .data = code};
+
+    PollingWorker worker;
+    QSignalSpy checks(&worker, &PollingWorker::programChecked);
+    QSignalSpy snapshots(&worker, &PollingWorker::snapshotReady);
+    worker.setInterval(5);
+    worker.setRanges({{0x08000000, 4}});
+    worker.setProgram({program});
+    worker.start([&] { return std::make_unique<MockProbe>(std::vector{program}); });
+    QTRY_COMPARE(checks.size(), 1);
+    QCOMPARE(checks[0].at(0).value<Check>(), Check::Same);
+    QTRY_VERIFY(!snapshots.isEmpty());
+
+    // Another program, while connected. The last byte counts too.
+    MemoryRegion other = program;
+    other.data.back() ^= 1;
+    worker.setProgram({other});
+    QTRY_COMPARE(checks.size(), 2);
+    QCOMPARE(checks[1].at(0).value<Check>(), Check::Different);
+    QCOMPARE(checks[1].at(1).toUInt(), 0x08000002u + 5000);
+
+    // A part that cannot be read does not hide a difference behind it.
+    const MemoryRegion missing{.range = {0x00100000, 4}, .data = {1, 2, 3, 4}};
+    worker.setProgram({missing, program});
+    QTRY_COMPARE(checks.size(), 3);
+    QCOMPARE(checks[2].at(0).value<Check>(), Check::Unreadable);
+    QCOMPARE(checks[2].at(1).toUInt(), 0x00100000u);
+    worker.setProgram({missing, other});
+    QTRY_COMPARE(checks.size(), 4);
+    QCOMPARE(checks[3].at(0).value<Check>(), Check::Different);
+
+    worker.setProgram({});
+    QTest::qWait(50);
+    QCOMPARE(checks.size(), 4);
+}
+
+void TestWorker::comparesProgramAfterReconnect()
+{
+    PollingWorker worker;
+    QSignalSpy checks(&worker, &PollingWorker::programChecked);
+    worker.setInterval(5);
+    worker.setProgram({{.range = {MockProbe::RamBase, 4}, .data = {0, 0, 0, 0}}});
+    worker.start(factory());
+    QTRY_COMPARE(checks.size(), 1);
+
+    m_probe->setLinkBroken(true);
+    QTest::qWait(50);
+    m_probe->setLinkBroken(false);
+    QTRY_COMPARE(checks.size(), 2);
 }
 
 void TestWorker::loaderReportsErrors()

@@ -60,6 +60,7 @@ private slots:
     void cppInheritance();
     void constantsAreNotWritable();
     void discardedCodeIsIgnored();
+    void flashContentUsesLoadAddress();
 
     void reportsFileErrors();
     void acceptsUnicodePathAndReleasesFile();
@@ -366,6 +367,24 @@ void TestElfParser::discardedCodeIsIgnored()
     QVERIFY(!m_symbols->findVariable("g_discarded"));
     QVERIFY(!m_symbols->locationOf(0));
     QVERIFY(!m_symbols->locationOf(2));
+}
+
+void TestElfParser::flashContentUsesLoadAddress()
+{
+    // The sample is linked to run its variables without a copy in Flash.
+    QByteArray bytes = fixtureBytes("sample.elf");
+    const auto code = flashContent(parseBytes(bytes).symbols->memoryRegions());
+    QCOMPARE(code.size(), 1u);
+    QCOMPARE(code[0].range, (MemoryRange{0x08000000, 0x58}));
+
+    // p_paddr of the second program header: right behind the code, as usual.
+    const qsizetype field = 52 + 32 + 12;
+    bytes.replace(field, 4, QByteArray("\x58\x00\x00\x08", 4));
+    const auto all = flashContent(parseBytes(bytes).symbols->memoryRegions());
+    QCOMPARE(all.size(), 2u);
+    QCOMPARE(all[1].range, (MemoryRange{0x08000058, 0x48}));
+    QCOMPARE(all[1].data.size(), 0x48u);
+    QCOMPARE(all[1].data[8], 0x12); // g_u8
 }
 
 void TestElfParser::reportsFileErrors()
