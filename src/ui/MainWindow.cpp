@@ -21,21 +21,17 @@
 #include <QLineEdit>
 #include <QMenuBar>
 #include <QMessageBox>
-#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSortFilterProxyModel>
 #include <QSplitter>
 #include <QStatusBar>
-#include <QTime>
 #include <QToolBar>
 #include <QToolButton>
 
 #include <algorithm>
 
 namespace {
-
-constexpr int MaxConsoleLines = 2000;
 
 QIcon icon(const char *name)
 {
@@ -206,6 +202,15 @@ void MainWindow::createMenus()
     });
 }
 
+QMenu *MainWindow::createPopupMenu()
+{
+    // The console is folded, never hidden.
+    QMenu *menu = QMainWindow::createPopupMenu();
+    menu->removeAction(m_console->toggleViewAction());
+    menu->addAction(m_console->openAction());
+    return menu;
+}
+
 void MainWindow::createSettingsDock()
 {
     auto *elfGroup = new QGroupBox(tr("ELF File"));
@@ -300,17 +305,9 @@ void MainWindow::createSettingsDock()
 
 void MainWindow::createConsoleDock()
 {
-    m_console = new QPlainTextEdit;
-    m_console->setObjectName(QStringLiteral("console"));
-    m_console->setReadOnly(true);
-    m_console->setMaximumBlockCount(MaxConsoleLines);
-    m_console->setFont(theme::fixedFont());
-
-    auto *dock = new QDockWidget(tr("Console Output"), this);
-    dock->setObjectName(QStringLiteral("consoleDock"));
-    dock->setWidget(m_console);
-    addDockWidget(Qt::BottomDockWidgetArea, dock);
-    resizeDocks({dock}, {130}, Qt::Vertical);
+    m_console = new ConsoleDock(this);
+    addDockWidget(Qt::BottomDockWidgetArea, m_console);
+    resizeDocks({m_console}, {130}, Qt::Vertical);
 }
 
 void MainWindow::createCentralArea()
@@ -333,9 +330,12 @@ void MainWindow::createCentralArea()
 
     connect(m_plotAction, &QAction::triggered, this, &MainWindow::togglePlots);
 
-    connect(m_watchModel, &WatchTreeModel::writeRequested, this, [this](const ValueWrite &write) {
-        QMetaObject::invokeMethod(m_worker, [worker = m_worker, write] { worker->write(write); });
-    });
+    connect(m_watchModel, &WatchTreeModel::writeRequested, this,
+            [this](const ValueWrite &write, const QString &change) {
+                QMetaObject::invokeMethod(m_worker, [worker = m_worker, write, change] {
+                    worker->write(write, change);
+                });
+            });
     connect(m_watchModel, &WatchTreeModel::inputRejected, this,
             [this](const QString &text, const QString &typeName) {
                 log(LogLevel::Warning,
@@ -397,9 +397,10 @@ void MainWindow::startWorker()
                                          .arg(coreName(cpuid), hexAddress(idcode))
                                    : tr("Target: %1.").arg(coreName(cpuid)));
     });
-    connect(m_worker, &PollingWorker::writeFailed, this, [this](quint32 address) {
-        log(LogLevel::Error, tr("Writing to %1 failed.").arg(hexAddress(address)));
-    });
+    connect(m_worker, &PollingWorker::writeDone, this,
+            [this](const QString &change) { log(LogLevel::Info, change); });
+    connect(m_worker, &PollingWorker::writeFailed, this, &MainWindow::showWriteError);
+    connect(m_worker, &PollingWorker::programChecked, this, &MainWindow::showProgramCheck);
     m_workerThread.setObjectName(QStringLiteral("polling"));
     m_workerThread.start();
     showProbes({});
@@ -447,8 +448,15 @@ void MainWindow::showSymbols(const std::shared_ptr<const ElfSymbols> &symbols, b
     }
 
     // The mock probe takes its memory from the file.
-    if (isMockSelected() && m_state != PollingWorker::State::Disconnected) {
-        connectProbe();
+    if (m_state != PollingWorker::State::Disconnected) {
+        if (isMockSelected()) {
+            connectProbe();
+        } else {
+            QMetaObject::invokeMethod(m_worker,
+                                      [worker = m_worker, program = expectedProgram()] {
+                                          worker->setProgram(program);
+                                      });
+        }
     }
 }
 
@@ -547,6 +555,41 @@ void MainWindow::showConnectError(ProbeStatus status)
     log(LogLevel::Error, text);
 }
 
+void MainWindow::showWriteError(const QString &change, quint32 address, ProbeStatus status)
+{
+    const QString reason = IProbe::isConnectionError(status)
+        ? tr("there is no connection to the target")
+        : tr("the target rejected address %1").arg(hexAddress(address));
+    log(LogLevel::Error, tr("Not written, %1 (%2).").arg(reason, change));
+}
+
+void MainWindow::showProgramCheck(PollingWorker::ProgramCheck result, quint32 address)
+{
+    const QString name = m_elfPath->text();
+    switch (result) {
+    case PollingWorker::ProgramCheck::Same:
+        log(LogLevel::Info, tr("The program in the target is %1.").arg(name));
+        break;
+    case PollingWorker::ProgramCheck::Different:
+        log(LogLevel::Warning, tr("The program in the target is not %1, values may be wrong. "
+                                  "First difference at %2.")
+                                   .arg(name, hexAddress(address)));
+        break;
+    case PollingWorker::ProgramCheck::Unreadable:
+        log(LogLevel::Warning, tr("The program in the target could not be compared with %1: "
+                                  "%2 cannot be read.")
+                                   .arg(name, hexAddress(address)));
+        break;
+    }
+}
+
+std::vector<MemoryRegion> MainWindow::expectedProgram() const
+{
+    // The mock probe takes its memory from the file, so it always matches.
+    return m_symbols && !isMockSelected() ? flashContent(m_symbols->memoryRegions())
+                                          : std::vector<MemoryRegion>{};
+}
+
 ProbeFactory MainWindow::probeFactory() const
 {
     if (!isMockSelected()) {
@@ -567,8 +610,11 @@ ProbeFactory MainWindow::probeFactory() const
 void MainWindow::connectProbe()
 {
     const int interval = 1000 / m_rateBox->currentData().toInt();
-    QMetaObject::invokeMethod(m_worker, [worker = m_worker, interval, factory = probeFactory()] {
+    QMetaObject::invokeMethod(m_worker, [worker = m_worker, interval, factory = probeFactory(),
+                                         program = expectedProgram()] {
         worker->setInterval(interval);
+        worker->stop(); // a comparison belongs to the new connection
+        worker->setProgram(program);
         worker->start(factory);
     });
 }
@@ -665,25 +711,5 @@ void MainWindow::updateRate()
 
 void MainWindow::log(LogLevel level, const QString &text)
 {
-    QString name;
-    QColor color;
-    switch (level) {
-    case LogLevel::Info:
-        name = tr("INFO");
-        color = theme::Info;
-        break;
-    case LogLevel::Warning:
-        name = tr("WARNING");
-        color = theme::Warning;
-        break;
-    case LogLevel::Error:
-        name = tr("ERROR");
-        color = theme::Error;
-        break;
-    }
-    m_console->appendHtml(
-        QStringLiteral("<span style=\"color:%1\">[%2]</span> "
-                       "<span style=\"color:%3;font-weight:bold\">%4:</span> %5")
-            .arg(theme::DimText.name(), QTime::currentTime().toString(QStringLiteral("HH:mm:ss")),
-                 color.name(), name, text.toHtmlEscaped()));
+    m_console->log(level, text);
 }

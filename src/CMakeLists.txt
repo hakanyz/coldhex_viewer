@@ -43,6 +43,8 @@ target_link_libraries(coldhex_core
 
 # Threads and widgets. A library, so that the tests can use it.
 add_library(coldhex_ui STATIC
+    ui/ConsoleDock.cpp
+    ui/ConsoleDock.h
     ui/ExpressionEdit.cpp
     ui/ExpressionEdit.h
     ui/MainWindow.cpp

@@ -1,6 +1,7 @@
 #ifndef COLDHEX_UI_MAINWINDOW_H
 #define COLDHEX_UI_MAINWINDOW_H
 
+#include "ui/ConsoleDock.h"
 #include "worker/ElfLoader.h"
 #include "worker/PollingWorker.h"
 
@@ -11,7 +12,6 @@ class PlotPanel;
 class QComboBox;
 class QLabel;
 class QLineEdit;
-class QPlainTextEdit;
 class QSortFilterProxyModel;
 class QToolButton;
 class QTreeView;
@@ -29,8 +29,10 @@ public:
 
     void openElf(const QString &path);
 
+    QMenu *createPopupMenu() override;
+
 private:
-    enum class LogLevel { Info, Warning, Error };
+    using LogLevel = ConsoleDock::Level;
 
     void createActions();
     void createMenus();
@@ -52,9 +54,13 @@ private:
     void updateRate();
     void showProbes(const std::vector<ProbeInfo> &probes);
     void showConnectError(ProbeStatus status);
+    void showWriteError(const QString &change, quint32 address, ProbeStatus status);
+    void showProgramCheck(PollingWorker::ProgramCheck result, quint32 address);
     void updateControls();
     bool isMockSelected() const;
     ProbeFactory probeFactory() const;
+    // The Flash content to expect; empty if there is nothing to compare.
+    std::vector<MemoryRegion> expectedProgram() const;
 
     void log(LogLevel level, const QString &text);
 
@@ -91,7 +97,7 @@ private:
     QTreeView *m_symbolView = nullptr;
     WatchView *m_watchView = nullptr;
     PlotPanel *m_plotPanel = nullptr;
-    QPlainTextEdit *m_console = nullptr;
+    ConsoleDock *m_console = nullptr;
     QLabel *m_stateLabel = nullptr;
     QLabel *m_rateLabel = nullptr;
 };

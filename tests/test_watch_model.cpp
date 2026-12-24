@@ -1,5 +1,6 @@
 #include "core/ElfSymbolParser.h"
 #include "core/MockProbe.h"
+#include "ui/ConsoleDock.h"
 #include "ui/MainWindow.h"
 #include "ui/WatchTreeModel.h"
 #include "ui/WatchView.h"
@@ -33,7 +34,10 @@ private slots:
     void keepsListAfterRebuild();
     void editorKeepsTypedText();
 
+    void describesChangeOfMember();
     void windowShowsAndWritesValues();
+    void consoleFoldsToItsHeader();
+    void foldedConsoleShowsUnreadProblems();
 
 private:
     QModelIndex add(WatchTreeModel &model, const char *name)
@@ -152,6 +156,7 @@ void TestWatchModel::editsOnlyWhenLive()
     QCOMPARE(writes.size(), 1);
     QCOMPARE(writes[0].at(0).value<ValueWrite>().bytes,
              (std::vector<std::uint8_t>{0xFE, 0xFF, 0xFF, 0xFF}));
+    QCOMPARE(writes[0].at(1).toString(), "g_i32: 1 -> -2");
     QVERIFY(!model.setData(cell, "many", Qt::EditRole));
     QCOMPARE(writes.size(), 1);
     QCOMPARE(rejected.size(), 1);
@@ -265,6 +270,22 @@ void TestWatchModel::editorKeepsTypedText()
     QCOMPARE(writes[0].at(0).value<ValueWrite>().bytes, (std::vector<std::uint8_t>{77}));
 }
 
+void TestWatchModel::describesChangeOfMember()
+{
+    WatchTreeModel model;
+    model.setSymbols(m_symbols);
+    model.setLive(true);
+    const QModelIndex channel = child(add(model, "g_sensor"), "channel"); // bits 1 to 5
+    const std::vector<MemoryRange> ranges = model.setVisibleRows({channel});
+    QCOMPARE(ranges.size(), 1u);
+    model.applySnapshot({{.address = ranges[0].address, .bytes = {0x07, 0, 0, 0}}});
+    model.setFormat(channel, NumberFormat::Hex);
+    QSignalSpy writes(&model, &WatchTreeModel::writeRequested);
+    QVERIFY(model.setData(channel.siblingAtColumn(WatchTreeModel::ValueColumn), "17",
+                          Qt::EditRole));
+    QCOMPARE(writes[0].at(1).toString(), "g_sensor.channel: 0x03 -> 0x11");
+}
+
 void TestWatchModel::windowShowsAndWritesValues()
 {
     MainWindow window;
@@ -301,10 +322,78 @@ void TestWatchModel::windowShowsAndWritesValues()
 
     QVERIFY(watch->model()->setData(cell(), "0x2A"));
     QTRY_COMPARE(cell().data().toString(), "42");
+    QTRY_VERIFY(console->toPlainText().contains("INFO: g_u8: 18 -> 42"));
 
     trigger("Disconnect");
     QTRY_VERIFY(console->toPlainText().contains("Not connected"));
     QVERIFY(!(cell().flags() & Qt::ItemIsEditable));
+}
+
+void TestWatchModel::consoleFoldsToItsHeader()
+{
+    MainWindow window;
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto *dock = window.findChild<ConsoleDock *>();
+    auto *console = window.findChild<QPlainTextEdit *>("console");
+    auto *header = window.findChild<QWidget *>("consoleHeader");
+    QVERIFY(console->isVisible());
+    QTest::qWait(50); // the first layout
+    const int openHeight = dock->height();
+
+    QTest::mouseClick(header, Qt::LeftButton);
+    QVERIFY(dock->isFolded());
+    QVERIFY(!console->isVisible());
+    QVERIFY(header->isVisible());
+    QTRY_COMPARE(dock->height(), header->height());
+    QCOMPARE(header->width(), window.width());
+    QVERIFY(!dock->openAction()->isChecked());
+
+    // Messages are kept, and a long one does not make the window wider.
+    const int width = window.minimumSizeHint().width();
+    dock->log(ConsoleDock::Level::Warning, QString(1000, 'x'));
+    QCOMPARE(window.minimumSizeHint().width(), width);
+
+    QTest::mouseClick(header, Qt::LeftButton);
+    QVERIFY(console->isVisible());
+    QTRY_COMPARE(dock->height(), openHeight);
+    QVERIFY(console->toPlainText().contains("WARNING: xxx"));
+
+    // The menu does the same.
+    dock->openAction()->trigger();
+    QVERIFY(dock->isFolded());
+}
+
+void TestWatchModel::foldedConsoleShowsUnreadProblems()
+{
+    using Level = ConsoleDock::Level;
+    ConsoleDock dock;
+    auto *header = dock.findChild<QWidget *>("consoleHeader");
+    auto *console = dock.findChild<QPlainTextEdit *>("console");
+    const auto shown = [&] { return header->accessibleName(); };
+
+    // Seen, because the console was open.
+    dock.log(Level::Warning, "seen");
+    dock.setFolded(true);
+    QCOMPARE(shown(), "Console Output");
+
+    dock.log(Level::Info, "a: 1 -> 0");
+    QCOMPARE(shown(), "Console Output");
+    dock.log(Level::Warning, "another program");
+    QCOMPARE(shown(), "Console Output: another program");
+    dock.log(Level::Error, "connection lost");
+    dock.log(Level::Info, "connected");
+    QCOMPARE(shown(), "Console Output: (2)  connection lost");
+
+    dock.setFolded(false);
+    QCOMPARE(shown(), "Console Output");
+    dock.setFolded(true);
+    QCOMPARE(shown(), "Console Output");
+    QVERIFY(console->toPlainText().contains("another program"));
+
+    // Counting starts again.
+    dock.log(Level::Warning, "new");
+    QCOMPARE(shown(), "Console Output: new");
 }
 
 QTEST_MAIN(TestWatchModel)

@@ -19,6 +19,7 @@ public:
         bool executable = false;
         std::uint32_t fileOffset = 0;
         bool hasContent = false; // false: starts at zero, not stored in the file
+        std::optional<std::uint32_t> loadAddress{}; // see MemoryRegion
     };
 
     Status read(std::istream &stream);
@@ -32,6 +33,9 @@ public:
     const std::vector<MemoryRegion> &regions() const { return m_regions; }
 
 private:
+    // Fills Section::loadAddress from the program headers.
+    bool readLoadAddresses(std::istream &stream, std::uint32_t tableOffset,
+                           std::uint16_t entryCount);
     bool readContent(std::istream &stream);
 
     std::vector<Section> m_sections;

@@ -7,6 +7,10 @@ namespace {
 // Four words take less time to transfer than starting another block.
 constexpr std::uint64_t MaxGap = 16;
 
+// End of the code region of every Cortex-M. RAM and external memory follow;
+// external Flash is not readable before the program has set it up.
+constexpr std::uint32_t CodeRegionEnd = 0x20000000;
+
 } // namespace
 
 std::vector<MemoryRange> planReads(std::vector<MemoryRange> ranges)
@@ -33,6 +37,20 @@ std::vector<MemoryRange> planReads(std::vector<MemoryRange> ranges)
             }
         }
         result.push_back({start, static_cast<std::uint32_t>(end - start)});
+    }
+    return result;
+}
+
+std::vector<MemoryRegion> flashContent(const std::vector<MemoryRegion> &regions)
+{
+    std::vector<MemoryRegion> result;
+    for (const MemoryRegion &region : regions) {
+        if (region.loadAddress && !region.data.empty() && *region.loadAddress < CodeRegionEnd
+            && region.data.size() <= CodeRegionEnd - *region.loadAddress) {
+            result.push_back({.range = {*region.loadAddress, region.range.size},
+                              .data = region.data,
+                              .loadAddress = region.loadAddress});
+        }
     }
     return result;
 }

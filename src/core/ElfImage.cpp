@@ -7,6 +7,7 @@ namespace {
 
 constexpr std::size_t HeaderSize = 52;
 constexpr std::size_t SectionHeaderSize = 40;
+constexpr std::size_t ProgramHeaderSize = 32;
 
 constexpr std::uint8_t Class32 = 1;
 constexpr std::uint8_t LittleEndian = 1;
@@ -14,6 +15,7 @@ constexpr std::uint16_t TypeExecutable = 2;
 constexpr std::uint16_t MachineArm = 40;
 
 constexpr std::uint32_t TypeNoBits = 8;
+constexpr std::uint32_t SegmentTypeLoad = 1;
 
 constexpr std::uint32_t FlagWrite = 0x1;
 constexpr std::uint32_t FlagAlloc = 0x2;
@@ -77,7 +79,39 @@ ElfImage::Status ElfImage::read(std::istream &stream)
                                   .hasContent = get32(&entry[4]) != TypeNoBits});
         }
     }
+    const std::uint16_t segmentCount = get16(&header[44]);
+    if (segmentCount != 0
+        && (get16(&header[42]) != ProgramHeaderSize
+            || !readLoadAddresses(stream, get32(&header[28]), segmentCount))) {
+        return Status::Truncated;
+    }
     return readContent(stream) ? Status::Ok : Status::Truncated;
+}
+
+bool ElfImage::readLoadAddresses(std::istream &stream, std::uint32_t tableOffset,
+                                 std::uint16_t entryCount)
+{
+    stream.seekg(tableOffset);
+    for (std::uint16_t i = 0; i < entryCount; ++i) {
+        std::array<std::uint8_t, ProgramHeaderSize> entry{};
+        if (!readBytes(stream, entry)) {
+            return false;
+        }
+        if (get32(&entry[0]) != SegmentTypeLoad) {
+            continue;
+        }
+        const std::uint32_t fileOffset = get32(&entry[4]);
+        const std::uint32_t physicalAddress = get32(&entry[12]);
+        const std::uint32_t fileSize = get32(&entry[16]);
+        for (Section &section : m_sections) {
+            if (section.hasContent && section.fileOffset >= fileOffset
+                && std::uint64_t{section.fileOffset} + section.size
+                    <= std::uint64_t{fileOffset} + fileSize) {
+                section.loadAddress = physicalAddress + (section.fileOffset - fileOffset);
+            }
+        }
+    }
+    return true;
 }
 
 bool ElfImage::readContent(std::istream &stream)
@@ -86,7 +120,8 @@ bool ElfImage::readContent(std::istream &stream)
     const auto fileSize = static_cast<std::uint64_t>(stream.tellg());
 
     for (const Section &section : m_sections) {
-        MemoryRegion region{.range = {section.address, section.size}};
+        MemoryRegion region{.range = {section.address, section.size},
+                            .loadAddress = section.loadAddress};
         if (section.hasContent) {
             // Checked first: a damaged size must not allocate gigabytes.
             if (std::uint64_t{section.fileOffset} + section.size > fileSize) {

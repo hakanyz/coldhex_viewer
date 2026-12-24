@@ -1057,6 +1057,9 @@ bool WatchTreeModel::setData(const QModelIndex &index, const QVariant &value, in
         return false;
     }
     // The next snapshot shows what the target really holds.
-    emit writeRequested(*write);
+    const QString newValue
+        = fromStd(formatValue(typeOf(item), item.node, write->bytes, item.format));
+    emit writeRequested(*write, QStringLiteral("%1: %2 -> %3")
+                                    .arg(plotName(item), valueText(item), newValue));
     return true;
 }

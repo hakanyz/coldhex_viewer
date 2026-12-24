@@ -85,7 +85,8 @@ public:
     bool setData(const QModelIndex &index, const QVariant &value, int role) override;
 
 signals:
-    void writeRequested(const ValueWrite &write);
+    // `change` tells the user what is written, such as "speed: 1 -> 0".
+    void writeRequested(const ValueWrite &write, const QString &change);
     void inputRejected(const QString &text, const QString &typeName);
     void expressionRejected(const QString &reason);
     void plotsChanged();
