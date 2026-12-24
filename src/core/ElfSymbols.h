@@ -1,0 +1,70 @@
+#ifndef COLDHEX_CORE_ELFSYMBOLS_H
+#define COLDHEX_CORE_ELFSYMBOLS_H
+
+#include "core/Memory.h"
+#include "core/Types.h"
+
+#include <optional>
+#include <string_view>
+
+// One row of the line table. Line 0 means "no source line from here on".
+struct LineRow
+{
+    std::uint32_t address = 0;
+    SourceLocation location{};
+    bool isStatement = false; // a recommended breakpoint position
+};
+
+// Everything read from one .elf file. It never changes after it was created, so
+// threads can share it. When the file is rebuilt, parse it again and replace
+// the whole object.
+class ElfSymbols
+{
+public:
+    // `types` must hold the "void" type at index 0. `rows` must keep the order
+    // of the line table for rows that share an address.
+    ElfSymbols(std::vector<TypeInfo> types, std::vector<Variable> variables,
+               std::vector<std::string> sourceFiles, std::vector<LineRow> rows,
+               std::vector<MemoryRegion> regions);
+
+    // Sorted by name.
+    const std::vector<Variable> &variables() const { return m_variables; }
+    // The first variable with this name, or nullptr.
+    const Variable *findVariable(std::string_view name) const;
+
+    // Follows a path such as "ns::object.member[2]". Members of anonymous
+    // structs and of base classes are found without naming these.
+    std::optional<VariableNode> findPath(std::string_view path) const;
+
+    const TypeInfo &type(TypeId id) const { return m_types.at(id); }
+
+    std::uint32_t childCount(const VariableNode &node) const;
+    // `index` must be smaller than childCount().
+    VariableNode child(const VariableNode &node, std::uint32_t index) const;
+
+    // The memory the program occupies: code, constants and variables.
+    const std::vector<MemoryRegion> &memoryRegions() const { return m_regions; }
+
+    // Files that produced code, with forward slashes.
+    const std::vector<std::string> &sourceFiles() const { return m_sourceFiles; }
+
+    // The source line an instruction belongs to.
+    std::optional<SourceLocation> locationOf(std::uint32_t address) const;
+
+    // Where to put a breakpoint for a line. If the line has no code, the next
+    // line of the file that has code is used; the result tells which one. If a
+    // line has code in several places, the lowest address is returned.
+    std::optional<LineMapping> breakpointFor(SourceLocation location) const;
+
+private:
+    std::optional<VariableNode> findMember(const VariableNode &node, std::string_view name) const;
+
+    std::vector<TypeInfo> m_types;
+    std::vector<Variable> m_variables;
+    std::vector<std::string> m_sourceFiles;
+    std::vector<LineRow> m_rows;             // by address
+    std::vector<LineMapping> m_breakpoints;  // by file, line, address
+    std::vector<MemoryRegion> m_regions;
+};
+
+#endif // COLDHEX_CORE_ELFSYMBOLS_H

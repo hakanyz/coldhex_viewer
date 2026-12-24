@@ -1,0 +1,28 @@
+<RCC>
+    <qresource prefix="/">
+        <file>style.qss</file>
+        <file>icons/add.png</file>
+        <file>icons/add@2x.png</file>
+        <file>icons/app.png</file>
+        <file>icons/arrow-down.png</file>
+        <file>icons/arrow-down@2x.png</file>
+        <file>icons/check.png</file>
+        <file>icons/check@2x.png</file>
+        <file>icons/connect.png</file>
+        <file>icons/connect@2x.png</file>
+        <file>icons/disconnect.png</file>
+        <file>icons/disconnect@2x.png</file>
+        <file>icons/open.png</file>
+        <file>icons/open@2x.png</file>
+        <file>icons/pause.png</file>
+        <file>icons/pause@2x.png</file>
+        <file>icons/plot.png</file>
+        <file>icons/plot@2x.png</file>
+        <file>icons/reload.png</file>
+        <file>icons/reload@2x.png</file>
+        <file>icons/remove.png</file>
+        <file>icons/remove@2x.png</file>
+        <file>icons/search.png</file>
+        <file>icons/search@2x.png</file>
+    </qresource>
+</RCC>

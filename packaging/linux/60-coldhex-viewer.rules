@@ -1,0 +1,15 @@
+# Lets the logged-in user access CMSIS-DAP probes without root.
+#
+#   sudo cp 60-coldhex-viewer.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload && sudo udevadm trigger
+#
+# Then plug the probe in again.
+
+ACTION=="remove", GOTO="coldhex_viewer_end"
+SUBSYSTEM!="usb|hidraw", GOTO="coldhex_viewer_end"
+
+ATTRS{product}=="*CMSIS-DAP*", TAG+="uaccess"
+# v2 probes may have the name only in the interface.
+ENV{ID_USB_INTERFACES}=="*:ff0000:*", ATTRS{product}=="*DAP*", TAG+="uaccess"
+
+LABEL="coldhex_viewer_end"

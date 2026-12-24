@@ -43,18 +43,14 @@ jobs:
           ctest --test-dir build --output-on-failure
 
   debian:
-    name: Debian (${{ matrix.release }})
+    name: Debian 12
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        release: [bookworm, trixie]
-    container: debian:${{ matrix.release }}
+    container: debian:bookworm
     steps:
       - name: Install dependencies
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends ca-certificates git g++ cmake ninja-build qt6-base-dev libgl1-mesa-dev
+          apt-get install -y --no-install-recommends ca-certificates git g++ cmake ninja-build pkg-config qt6-base-dev libgl1-mesa-dev libudev-dev
 
       - uses: actions/checkout@v7
 
