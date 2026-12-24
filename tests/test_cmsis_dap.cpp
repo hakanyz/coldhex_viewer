@@ -261,7 +261,7 @@ void TestCmsisDap::workerRecoversFromUnplugging()
     PollingWorker worker;
     QSignalSpy states(&worker, &PollingWorker::stateChanged);
     QSignalSpy targets(&worker, &PollingWorker::targetFound);
-    QSignalSpy snapshots(&worker, &PollingWorker::snapshotReady);
+    QSignalSpy snapshots(&worker, &PollingWorker::samplesReady);
     worker.setInterval(5);
     worker.setRanges({{Ram + 0x10, 4}, {Ram + 0x200, 1}});
     worker.start([this] { return makeProbe(); });
@@ -270,7 +270,7 @@ void TestCmsisDap::workerRecoversFromUnplugging()
     QCOMPARE(targets[0].at(0).toUInt(), 0x2BA01477u);
     QCOMPARE(targets[0].at(1).toUInt(), cortexm::cpuid::CortexM4);
     QTRY_VERIFY(!snapshots.isEmpty());
-    const auto snapshot = snapshots.last().at(0).value<Snapshot>();
+    const auto snapshot = snapshots.last().at(0).value<std::vector<Sample>>().back().blocks;
     QCOMPARE(snapshot.size(), 2u);
     QCOMPARE(snapshot[1].bytes, (std::vector<std::uint8_t>{0x00, 0x02, 0x00, 0x20}));
 

@@ -476,20 +476,24 @@ QPolygonF PlotView::outline(std::span<const PlotPoint> points, const QRect &rect
             = rect.bottom() - (value - range.low) / (range.high - range.low) * (rect.height() - 1);
         return std::clamp(y, -Outside, Outside);
     };
+    // As xOf(), but calculated once for all points.
+    const double x0 = xOf(0);
+    const double perSecond = xOf(1) - x0;
+    const auto xAt = [&](double time) { return x0 + time * perSecond; };
     QPolygonF result;
     const bool reduce = points.size() > 4 * static_cast<std::size_t>(std::max(rect.width(), 1));
     if (!reduce) {
         result.reserve(static_cast<qsizetype>(points.size()));
         for (const PlotPoint &point : points) {
-            result.append({xOf(point.time), yOf(point.value)});
+            result.append({xAt(point.time), yOf(point.value)});
         }
         return result;
     }
     for (std::size_t i = 0; i < points.size();) {
-        const int x = static_cast<int>(xOf(points[i].time));
+        const int x = static_cast<int>(xAt(points[i].time));
         std::size_t low = i;
         std::size_t high = i;
-        for (; i < points.size() && static_cast<int>(xOf(points[i].time)) == x; ++i) {
+        for (; i < points.size() && static_cast<int>(xAt(points[i].time)) == x; ++i) {
             low = points[i].value < points[low].value ? i : low;
             high = points[i].value > points[high].value ? i : high;
         }

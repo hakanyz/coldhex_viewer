@@ -6,10 +6,10 @@
 
 namespace {
 
-// More than half an hour at 100 Hz, about 3 MB per variable. When it is full,
+// 10 minutes at 1000 Hz, about 10 MB per variable. When it is full,
 // the oldest quarter is dropped at once, because removing single points from
 // the front of a vector is slow.
-constexpr std::size_t MaxPoints = 200'000;
+constexpr std::size_t MaxPoints = 600'000;
 
 constexpr double Nan = std::numeric_limits<double>::quiet_NaN();
 

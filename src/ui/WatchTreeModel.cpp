@@ -490,6 +490,14 @@ std::vector<MemoryRange> WatchTreeModel::setVisibleRows(const QModelIndexList &r
             appendRanges(*item, ranges);
         }
     }
+    const std::vector<MemoryRange> plotted = plottedRanges();
+    ranges.insert(ranges.end(), plotted.begin(), plotted.end());
+    return ranges;
+}
+
+std::vector<MemoryRange> WatchTreeModel::plottedRanges() const
+{
+    std::vector<MemoryRange> ranges;
     for (const Item *item : m_plotted) {
         appendRanges(*item, ranges);
     }

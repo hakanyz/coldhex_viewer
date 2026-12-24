@@ -57,6 +57,8 @@ public:
     // Tells which rows are on screen; returns the memory needed to update them
     // and the plotted rows.
     std::vector<MemoryRange> setVisibleRows(const QModelIndexList &rows);
+    // The memory for the plotted rows only.
+    std::vector<MemoryRange> plottedRanges() const;
     int visibleValueCount() const { return static_cast<int>(m_visible.size()); }
     void applySnapshot(const std::vector<MemoryBlock> &blocks);
 

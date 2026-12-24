@@ -49,9 +49,10 @@ private:
 
     void connectProbe();
     void showState(PollingWorker::State state);
-    void showSnapshot(const Snapshot &snapshot, double time);
+    void showSamples(const std::vector<Sample> &samples);
     void togglePlots();
     void updateReads();
+    int samplingInterval() const; // in milliseconds
     void updateRate();
     void showProbes(const std::vector<ProbeInfo> &probes);
     void showConnectError(ProbeStatus status);
@@ -74,7 +75,7 @@ private:
     PollingWorker::State m_state = PollingWorker::State::Disconnected;
     std::vector<ProbeInfo> m_probes; // first entries of m_probeBox; the mock probe is last
     int m_valueCount = 0;
-    int m_snapshotCount = 0; // since the last updateRate()
+    int m_sampleCount = 0; // since the last updateRate()
     QTimer m_rateTimer;
 
     SymbolListModel *m_symbolModel = nullptr;

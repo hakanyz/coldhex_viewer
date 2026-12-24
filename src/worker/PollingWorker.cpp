@@ -1,12 +1,23 @@
 #include "worker/PollingWorker.h"
 
 #include "core/CortexMRegisters.h"
+#include "core/PlatformTime.h"
 
 #include <algorithm>
 
 namespace {
 
+// All in milliseconds
 constexpr int ReconnectInterval = 1000;
+constexpr int IdleInterval = 50;     // only to notice a lost link
+constexpr int CompleteInterval = 50; // for everything beside the fast ranges
+// Up to here, QTimer is not exact enough and only the fast ranges are read in
+// every round.
+constexpr int ShortInterval = 19;
+constexpr int SendInterval = 16;
+
+// Samples in one signal. Only the mock probe is fast enough to reach this.
+constexpr std::size_t MaxSamples = 80;
 
 // Short enough not to disturb the fastest sampling rate.
 constexpr std::uint32_t CheckPieceSize = 1024;
@@ -45,6 +56,7 @@ void PollingWorker::start(const ProbeFactory &createProbe)
         emit connectFailed(status);
         return;
     }
+    m_lastComplete.reset();
     setState(State::Connected);
 
     Snapshot cpuid;
@@ -54,7 +66,7 @@ void PollingWorker::start(const ProbeFactory &createProbe)
         emit targetFound(m_probe->idcode(), bytes[0] | (bytes[1] << 8) | (bytes[2] << 16)
                                                 | (quint32{bytes[3]} << 24));
     }
-    m_timer.start(m_interval);
+    updateTimer();
     startProgramCheck();
 }
 
@@ -62,6 +74,7 @@ void PollingWorker::stop()
 {
     m_timer.stop();
     m_checkTimer.stop();
+    sendSamples();
     if (m_probe) {
         m_probe->disconnect();
         m_probe.reset();
@@ -72,19 +85,61 @@ void PollingWorker::stop()
 void PollingWorker::setInterval(int milliseconds)
 {
     m_interval = milliseconds;
-    if (m_state == State::Connected) {
-        m_timer.start(m_interval);
-    }
+    updateTimer();
 }
 
 void PollingWorker::setPaused(bool paused)
 {
     m_paused = paused;
+    sendSamples();
+    updateTimer();
 }
 
-void PollingWorker::setRanges(const std::vector<MemoryRange> &ranges)
+void PollingWorker::setRanges(const std::vector<MemoryRange> &ranges,
+                              const std::vector<MemoryRange> &fastRanges)
 {
     m_blocks = planReads(ranges);
+    m_fastBlocks = planReads(fastRanges);
+    m_lastComplete.reset();
+    updateTimer();
+}
+
+void PollingWorker::updateTimer()
+{
+    if (m_state != State::Connected) {
+        return;
+    }
+    const int interval = isIdle() ? std::max(m_interval, IdleInterval)
+        : m_interval > ShortInterval ? m_interval
+                                     : 0; // see waitForRound()
+    if (!m_timer.isActive() || m_timer.interval() != interval) {
+        m_timer.start(interval);
+    }
+}
+
+bool PollingWorker::waitForRound()
+{
+    if (m_interval > ShortInterval) {
+        return true; // the timer did it
+    }
+    if (const qint64 left = m_nextRound - m_clock.nsecsElapsed(); left > 0) {
+        if (m_checkTimer.isActive()) {
+            return false; // use the time to compare the program
+        }
+        sleepPrecisely(std::chrono::nanoseconds(left));
+    }
+    // After a delay, go on from now instead of catching up.
+    m_nextRound = std::max(m_nextRound + m_interval * qint64{1'000'000}, m_clock.nsecsElapsed());
+    return true;
+}
+
+void PollingWorker::sendSamples()
+{
+    if (!m_samples.empty()) {
+        emit samplesReady(m_samples);
+        m_samples.clear();
+    }
+    m_lastSent = m_clock.elapsed();
 }
 
 void PollingWorker::poll()
@@ -94,22 +149,42 @@ void PollingWorker::poll()
             return;
         }
         setState(State::Connected);
-        m_timer.start(m_interval);
+        updateTimer();
         startProgramCheck(); // it may have been programmed meanwhile
     }
 
     // Without anything to read, still touch the target, so that a lost link is
     // noticed.
-    const bool idle = m_paused || m_blocks.empty();
-    Snapshot snapshot;
-    const qint64 before = m_clock.nsecsElapsed();
-    const ProbeStatus status
-        = readBlocks(snapshot, idle ? std::vector<MemoryRange>{{cortexm::dhcsr::Address, 4}}
-                                    : m_blocks);
-    // The values are from some moment between request and answer.
-    const double time = static_cast<double>(before + m_clock.nsecsElapsed()) / 2e9;
-    if (!handleLinkLoss(status) && !idle) {
-        emit snapshotReady(snapshot, time);
+    if (isIdle()) {
+        Snapshot unused;
+        handleLinkLoss(readBlocks(unused, {{cortexm::dhcsr::Address, 4}}));
+        return;
+    }
+    if (!waitForRound()) {
+        return;
+    }
+    if (m_samples.size() < MaxSamples) {
+        Sample sample;
+        const qint64 now = m_clock.elapsed();
+        sample.isComplete = m_fastBlocks.empty() || m_interval > ShortInterval
+            || !m_lastComplete || now - *m_lastComplete >= CompleteInterval;
+        if (sample.isComplete) {
+            m_lastComplete = now;
+        }
+        const qint64 before = m_clock.nsecsElapsed();
+        const ProbeStatus status
+            = readBlocks(sample.blocks, sample.isComplete ? m_blocks : m_fastBlocks);
+        // The values are from some moment between request and answer.
+        sample.time = static_cast<double>(before + m_clock.nsecsElapsed()) / 2e9;
+        if (handleLinkLoss(status)) {
+            return;
+        }
+        m_samples.push_back(std::move(sample));
+    } else {
+        sleepPrecisely(std::chrono::milliseconds(1));
+    }
+    if (!m_lastSent || m_clock.elapsed() - *m_lastSent >= SendInterval) {
+        sendSamples();
     }
 }
 
@@ -207,6 +282,7 @@ bool PollingWorker::handleLinkLoss(ProbeStatus status)
         return false;
     }
     m_checkTimer.stop();
+    sendSamples();
     m_probe->disconnect();
     setState(State::Reconnecting);
     m_timer.start(ReconnectInterval);

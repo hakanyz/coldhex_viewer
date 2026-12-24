@@ -250,13 +250,15 @@ void MainWindow::createSettingsDock()
     m_speedBox->setCurrentIndex(3);
     m_speedBox->setToolTip(tr("SWD clock. Choose a lower one for long wires."));
     m_rateBox = new QComboBox;
-    for (const int rate : {5, 10, 20, 50, 100}) {
+    for (const int rate : {5, 10, 20, 50, 100, 200, 500, 1000}) {
         m_rateBox->addItem(tr("%1 Hz").arg(rate), rate);
     }
+    m_rateBox->addItem(tr("Fastest"), 0);
+    m_rateBox->setToolTip(tr("Above 50 Hz, only plotted values are read that often. The status "
+                             "bar shows the rate that is reached."));
     m_rateBox->setCurrentIndex(2);
     connect(m_rateBox, &QComboBox::currentIndexChanged, this, [this] {
-        const int interval = 1000 / m_rateBox->currentData().toInt();
-        QMetaObject::invokeMethod(m_worker, [worker = m_worker, interval] {
+        QMetaObject::invokeMethod(m_worker, [worker = m_worker, interval = samplingInterval()] {
             worker->setInterval(interval);
         });
     });
@@ -391,7 +393,7 @@ void MainWindow::startWorker()
     m_worker->moveToThread(&m_workerThread);
     connect(&m_workerThread, &QThread::finished, m_worker, &QObject::deleteLater);
     connect(m_worker, &PollingWorker::stateChanged, this, &MainWindow::showState);
-    connect(m_worker, &PollingWorker::snapshotReady, this, &MainWindow::showSnapshot);
+    connect(m_worker, &PollingWorker::samplesReady, this, &MainWindow::showSamples);
     connect(m_worker, &PollingWorker::probesFound, this, &MainWindow::showProbes);
     connect(m_worker, &PollingWorker::connectFailed, this, &MainWindow::showConnectError);
     connect(m_worker, &PollingWorker::targetFound, this, [this](quint32 idcode, quint32 cpuid) {
@@ -628,9 +630,8 @@ ProbeFactory MainWindow::probeFactory() const
 
 void MainWindow::connectProbe()
 {
-    const int interval = 1000 / m_rateBox->currentData().toInt();
-    QMetaObject::invokeMethod(m_worker, [worker = m_worker, interval, factory = probeFactory(),
-                                         program = expectedProgram()] {
+    QMetaObject::invokeMethod(m_worker, [worker = m_worker, interval = samplingInterval(),
+                                         factory = probeFactory(), program = expectedProgram()] {
         worker->setInterval(interval);
         worker->stop(); // a comparison belongs to the new connection
         worker->setProgram(program);
@@ -704,28 +705,42 @@ void MainWindow::togglePlots()
     }
 }
 
-void MainWindow::showSnapshot(const Snapshot &snapshot, double time)
+void MainWindow::showSamples(const std::vector<Sample> &samples)
 {
-    ++m_snapshotCount;
-    m_watchModel->applySnapshot(snapshot);
-    m_plotPanel->addSamples(time, m_watchModel->plotSamples(snapshot));
+    m_sampleCount += static_cast<int>(samples.size());
+    // The graph gets every sample, the table only the latest values.
+    const auto latest = std::find_if(samples.rbegin(), samples.rend(),
+                                     [](const Sample &sample) { return sample.isComplete; });
+    if (latest != samples.rend()) {
+        m_watchModel->applySnapshot(latest->blocks);
+    }
+    for (const Sample &sample : samples) {
+        m_plotPanel->addSamples(sample.time, m_watchModel->plotSamples(sample.blocks));
+    }
+}
+
+int MainWindow::samplingInterval() const
+{
+    const int rate = m_rateBox->currentData().toInt();
+    return rate > 0 ? 1000 / rate : 0;
 }
 
 void MainWindow::updateReads()
 {
     std::vector<MemoryRange> ranges = m_watchModel->setVisibleRows(m_watchView->visibleRows());
     m_valueCount = m_watchModel->visibleValueCount();
-    QMetaObject::invokeMethod(m_worker, [worker = m_worker, ranges = std::move(ranges)] {
-        worker->setRanges(ranges);
+    QMetaObject::invokeMethod(m_worker, [worker = m_worker, ranges = std::move(ranges),
+                                         plotted = m_watchModel->plottedRanges()] {
+        worker->setRanges(ranges, plotted);
     });
 }
 
 void MainWindow::updateRate()
 {
-    m_rateLabel->setText(m_snapshotCount > 0
-                             ? tr("%1 values, %2 Hz").arg(m_valueCount).arg(m_snapshotCount)
+    m_rateLabel->setText(m_sampleCount > 0
+                             ? tr("%1 values, %2 Hz").arg(m_valueCount).arg(m_sampleCount)
                              : QString());
-    m_snapshotCount = 0;
+    m_sampleCount = 0;
 }
 
 void MainWindow::log(LogLevel level, const QString &text)

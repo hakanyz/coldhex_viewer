@@ -155,11 +155,11 @@ void TestPlot::dataHasALimit()
 {
     PlotData data;
     data.setSeries({{1, "a", Qt::red}});
-    for (int i = 0; i < 500'000; ++i) {
+    for (int i = 0; i < 1'000'000; ++i) {
         data.append(i, {{1, double(i)}});
     }
-    QVERIFY(data.points(1).size() <= 200'000);
-    QCOMPARE(data.points(1).back().value, 499'999.0);
+    QVERIFY(data.points(1).size() <= 600'000);
+    QCOMPARE(data.points(1).back().value, 999'999.0);
     QCOMPARE(data.origin(), 0.0); // times on the axis must not jump
 }
 

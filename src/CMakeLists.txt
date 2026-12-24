@@ -25,6 +25,8 @@ add_library(coldhex_core STATIC
     core/MockProbe.h
     core/PlatformFile.cpp
     core/PlatformFile.h
+    core/PlatformTime.cpp
+    core/PlatformTime.h
     core/ProbeList.cpp
     core/ProbeList.h
     core/Types.h
