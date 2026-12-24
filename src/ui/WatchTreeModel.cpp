@@ -46,6 +46,10 @@ struct WatchTreeModel::Item
     std::string file{};
     bool resolved = true;
 
+    // Set instead if the row was typed: what it shows, for example
+    // "object.member". The name can be a different one.
+    std::string path{};
+
     // Set for a calculated row. Such a row is top-level and never `resolved`,
     // because there is no variable behind it.
     std::unique_ptr<Calculation> calculation{};
@@ -88,6 +92,16 @@ void WatchTreeModel::setSymbols(std::shared_ptr<const ElfSymbols> symbols)
             old->calculation->value.reset();
             old->changedAt = -1;
             m_roots.push_back(std::move(old));
+            continue;
+        }
+        if (!old->path.empty()) {
+            auto root = std::make_unique<Item>();
+            root->row = old->row;
+            root->node.name = old->node.name;
+            root->path = old->path;
+            resolvePath(*root);
+            copyState(*old, *root);
+            m_roots.push_back(std::move(root));
             continue;
         }
         const Variable *match = nullptr;
@@ -218,8 +232,14 @@ QModelIndex WatchTreeModel::addExpression(const QString &source)
 {
     auto calculation = std::make_unique<Calculation>();
     QString reason = parseCalculation(source, *calculation);
-    if (reason.isEmpty() && !resolveCalculation(*calculation)) {
-        reason = calculation->problem;
+    if (reason.isEmpty()) {
+        if (const auto path = calculation->expression.singleVariable()) {
+            const bool hasName = calculation->source.contains(QLatin1Char('='));
+            return addPath(*path, hasName ? calculation->expression.name() : *path);
+        }
+        if (!resolveCalculation(*calculation)) {
+            reason = calculation->problem;
+        }
     }
     if (!reason.isEmpty()) {
         emit expressionRejected(reason);
@@ -231,6 +251,44 @@ QModelIndex WatchTreeModel::addExpression(const QString &source)
     root->node.name = calculation->expression.name();
     root->calculation = std::move(calculation);
     return appendRoot(std::move(root));
+}
+
+QModelIndex WatchTreeModel::addPath(const std::string &path, const std::string &name)
+{
+    if (!m_symbols->findPath(path)) {
+        emit expressionRejected(tr("%1 not found").arg(fromStd(path)));
+        return {};
+    }
+    if (const Variable *variable = m_symbols->findVariable(path); variable && name == path) {
+        return addVariable(*variable); // the same as choosing it in the list
+    }
+    for (const std::unique_ptr<Item> &root : m_roots) {
+        if (root->path == path && root->node.name == name) {
+            return indexOf(*root, NameColumn);
+        }
+    }
+    auto root = std::make_unique<Item>();
+    root->node.name = name;
+    root->path = path;
+    resolvePath(*root);
+    return appendRoot(std::move(root));
+}
+
+void WatchTreeModel::resolvePath(Item &root) const
+{
+    const std::optional<VariableNode> node = m_symbols->findPath(root.path);
+    root.resolved = node.has_value();
+    if (!node) {
+        return;
+    }
+    const std::string name = std::move(root.node.name);
+    root.node = *node;
+    root.node.name = name;
+    root.writable
+        = m_symbols->findVariable(root.path.substr(0, root.path.find_first_of(".[")))->writable;
+    if (typeOf(root).kind == TypeKind::Pointer) {
+        root.format = NumberFormat::Hex;
+    }
 }
 
 bool WatchTreeModel::changeExpression(Item &item, const QString &source)
@@ -245,7 +303,14 @@ bool WatchTreeModel::changeExpression(Item &item, const QString &source)
         return false;
     }
     item.node.name = calculation->expression.name();
-    item.calculation = std::move(calculation);
+    if (const auto path = calculation->expression.singleVariable()) {
+        // Now an ordinary row. It is a number, so no rows appear below it.
+        item.calculation.reset();
+        item.path = *path;
+        resolvePath(item);
+    } else {
+        item.calculation = std::move(calculation);
+    }
     emit dataChanged(indexOf(item, NameColumn), indexOf(item, PlotColumn));
     emit plotsChanged(); // the name of the line
     emit readsChanged();
@@ -313,7 +378,16 @@ QString WatchTreeModel::expressionName(const QModelIndex &index) const
     if (!item || item->isGroup) {
         return {};
     }
-    return item->calculation ? item->calculation->source : plotName(*item);
+    if (item->calculation) {
+        return item->calculation->source;
+    }
+    // The name of a typed row may not exist in the program.
+    const Item *root = item;
+    while (root->parent) {
+        root = root->parent;
+    }
+    QString name = plotName(*item);
+    return root->path.empty() ? name : name.replace(0, fromStd(root->node.name).size(), fromStd(root->path));
 }
 
 bool WatchTreeModel::hasReadableValue(const Item &item) const
@@ -910,12 +984,13 @@ QVariant WatchTreeModel::data(const QModelIndex &index, int role) const
             : QVariant(theme::fixedFont());
     case Qt::ToolTipRole:
         if (item.calculation) {
-            return item.calculation->source;
+            return index.column() == ValueColumn ? tr("Calculated, cannot be changed")
+                                                 : item.calculation->source;
         }
         if (index.column() == ValueColumn && isLeaf(item) && !item.writable) {
             return tr("In Flash, read-only");
         }
-        return item.parent ? QVariant() : QVariant(fromStd(item.file));
+        return item.parent ? QVariant() : QVariant(fromStd(item.path.empty() ? item.file : item.path));
     default:
         return {};
     }

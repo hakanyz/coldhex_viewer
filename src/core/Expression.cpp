@@ -299,6 +299,14 @@ std::vector<std::string> Expression::functionNames()
     return names;
 }
 
+std::optional<std::string> Expression::singleVariable() const
+{
+    if (m_steps.size() == 1 && m_steps.front().kind == Step::Kind::Variable) {
+        return m_variables.front();
+    }
+    return std::nullopt;
+}
+
 double Expression::evaluate(std::span<const double> values) const
 {
     std::vector<double> stack;

@@ -43,6 +43,9 @@ private slots:
     void modelPlots();
     void modelEdits();
     void modelKeepsExpressionsAfterRebuild();
+    void singleVariableIsAnOrdinaryRow();
+    void singleVariableCanBeAPart();
+    void expressionBecomesOrdinaryRow();
     void addRowStaysLast();
     void addRowKeepsRejectedText();
     void completesInsideTheTable();
@@ -265,7 +268,7 @@ void TestExpression::modelRejectsMistakes()
     QSignalSpy rejected(&model, &WatchTreeModel::expressionRejected);
     QVERIFY(!model.addExpression("1").isValid()); // no file is open
     model.setSymbols(m_symbols);
-    for (const char *text : {"g_u8 -", "g_u9 - 1", "g_sensor * 2", "foo(1)", "max(1)"}) {
+    for (const char *text : {"g_u8 -", "g_u9 - 1", "g_u9", "g_sensor.nothing", "g_sensor * 2", "foo(1)", "max(1)"}) {
         rejected.clear();
         QVERIFY(!model.addExpression(text).isValid());
         QCOMPARE(rejected.size(), 1);
@@ -314,7 +317,7 @@ void TestExpression::modelEdits()
     QSignalSpy rejected(&model, &WatchTreeModel::expressionRejected);
     QVERIFY(model.flags(row) & Qt::ItemIsEditable);
     QCOMPARE(row.data(Qt::EditRole).toString(), "e = g_u8 + 1");
-    QVERIFY(model.setData(row, "f = g_i32", Qt::EditRole));
+    QVERIFY(model.setData(row, "f = g_i32 * 2", Qt::EditRole));
     QCOMPARE(row.data().toString(), "f");
     QCOMPARE(reads.size(), 1);
     QVERIFY(!model.setData(row, "g_i32 +", Qt::EditRole));
@@ -338,6 +341,78 @@ void TestExpression::modelKeepsExpressionsAfterRebuild()
     QCOMPARE(value(model.index(1, 0)), "");
     QCOMPARE(model.setVisibleRows({model.index(1, 0)}).size(), 2u); // visible and plotted
     QCOMPARE(model.plottedSeries().at(0).id, id);
+}
+
+void TestExpression::singleVariableIsAnOrdinaryRow()
+{
+    WatchTreeModel model;
+    model.setSymbols(m_symbols);
+    model.setLive(true);
+    const QModelIndex row = model.addExpression(" g_u8 ");
+    QVERIFY(row.isValid());
+    QVERIFY(!model.isExpression(row));
+    QCOMPARE(row.siblingAtColumn(WatchTreeModel::TypeColumn).data().toString(), "uint8_t");
+    // Adding it from the list of variables finds the same row.
+    QCOMPARE(model.addVariable(*m_symbols->findVariable("g_u8")), row);
+
+    model.setVisibleRows({row});
+    model.applySnapshot({{.address = 0x20000008, .bytes = {3, 0, 0, 0}}});
+    const QModelIndex cell = row.siblingAtColumn(WatchTreeModel::ValueColumn);
+    QVERIFY(model.flags(cell) & Qt::ItemIsEditable);
+    QSignalSpy writes(&model, &WatchTreeModel::writeRequested);
+    QVERIFY(model.setData(cell, "7", Qt::EditRole));
+    QCOMPARE(writes.size(), 1);
+    QCOMPARE(writes[0].at(0).value<ValueWrite>().address, 0x20000008u);
+
+    // A struct opens like any other.
+    QCOMPARE(model.rowCount(model.addExpression("g_sensor")), 7);
+}
+
+void TestExpression::singleVariableCanBeAPart()
+{
+    WatchTreeModel model;
+    QAbstractItemModelTester tester(&model, QAbstractItemModelTester::FailureReportingMode::QtTest);
+    model.setSymbols(m_symbols);
+    model.setLive(true);
+    const QModelIndex x = model.addExpression("g_sensor.position.x");
+    const QModelIndex named = model.addExpression("place = g_sensor.position");
+    QCOMPARE(model.addExpression("g_sensor.position.x"), x); // not twice
+    QCOMPARE(model.rowCount(), 2);
+    QCOMPARE(x.data().toString(), "g_sensor.position.x");
+    QCOMPARE(named.data().toString(), "place");
+    QCOMPARE(model.rowCount(named), 2);
+
+    // Names for use in another expression are those of the program.
+    const QModelIndex y = model.index(1, 0, named);
+    QCOMPARE(model.expressionName(y), "g_sensor.position.y");
+    QCOMPARE(model.expressionName(named), "g_sensor.position");
+    model.setPlotted(y, true);
+    QCOMPARE(model.plottedSeries().at(0).name, "place.y");
+
+    model.setVisibleRows({x});
+    model.applySnapshot({{.address = 0x2000001C, .bytes = {0, 0, 0xC0, 0x3F}}});
+    QCOMPARE(value(x), "1.5");
+    QVERIFY(model.flags(x.siblingAtColumn(WatchTreeModel::ValueColumn)) & Qt::ItemIsEditable);
+
+    model.setFormat(x, NumberFormat::Hex);
+    model.setSymbols(ElfSymbolParser::parse(COLDHEX_FIXTURE_DIR "/sample_cpp.elf").symbols);
+    QCOMPARE(value(model.index(0, 0)), "<not in this build>");
+    model.setSymbols(m_symbols);
+    QCOMPARE(model.index(0, WatchTreeModel::AddressColumn).data().toString(), "0x2000001C");
+    QCOMPARE(model.index(0, WatchTreeModel::FormatColumn).data().toString(), "Hex");
+    QCOMPARE(model.index(1, 0).data().toString(), "place");
+}
+
+void TestExpression::expressionBecomesOrdinaryRow()
+{
+    WatchTreeModel model;
+    model.setSymbols(m_symbols);
+    const QModelIndex row = model.addExpression("e = g_u8 + 1");
+    QVERIFY(model.isExpression(row));
+    QVERIFY(model.setData(row, "e = g_u8", Qt::EditRole));
+    QVERIFY(!model.isExpression(row));
+    QCOMPARE(row.siblingAtColumn(WatchTreeModel::TypeColumn).data().toString(), "uint8_t");
+    QCOMPARE(row.data().toString(), "e");
 }
 
 void TestExpression::addRowStaysLast()

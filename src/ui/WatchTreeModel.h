@@ -36,7 +36,8 @@ public:
 
     // Returns the row of the variable, also if it was already there.
     QModelIndex addVariable(const Variable &variable);
-    // Adds a calculated row. On a mistake nothing is added, expressionRejected()
+    // Adds a calculated row, or an ordinary one if the text is just a variable
+    // or a part of it, such as "object.member". On a mistake nothing is added, expressionRejected()
     // tells the reason, and the result is not valid.
     QModelIndex addExpression(const QString &source);
     bool isExpression(const QModelIndex &index) const;
@@ -126,6 +127,9 @@ private:
     void collectPlotted();
     void collectPlotted(Item &item);
     QString plotName(const Item &item) const;
+    // Adds a variable or a part of it under the name given by the user.
+    QModelIndex addPath(const std::string &path, const std::string &name);
+    void resolvePath(Item &root) const;
     void applyFormat(Item &item, NumberFormat format);
     void expireHighlights();
 
