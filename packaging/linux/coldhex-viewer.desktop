@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=ColdHex Viewer
+Comment=Live watch for ARM Cortex-M targets
+Exec=coldhex_viewer %f
+Icon=coldhex-viewer
+Terminal=false
+Categories=Development;Debugger;Electronics;

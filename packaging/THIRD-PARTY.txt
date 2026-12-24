@@ -1,0 +1,16 @@
+ColdHex Viewer is free software under the GNU General Public License,
+version 3 (see LICENSE.txt). Its source code is at
+https://github.com/hakanyz/coldhex_viewer
+
+It contains or uses these components:
+
+Qt 6        GNU GPL version 3            https://www.qt.io
+libdwarf    GNU LGPL version 2.1         https://github.com/davea42/libdwarf-code
+hidapi      original HIDAPI license      https://github.com/libusb/hidapi
+libusb      GNU LGPL version 2.1         https://github.com/libusb/libusb
+
+The Windows packages also contain the runtime libraries of GCC (GNU GPL
+version 3 with the GCC Runtime Library Exception) and MinGW-w64.
+
+The exact versions of the libraries built from source are listed in
+cmake/Dependencies.cmake. The other license texts are next to this file.
