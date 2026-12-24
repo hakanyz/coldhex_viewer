@@ -53,6 +53,8 @@ add_library(coldhex_ui STATIC
     ui/PlotData.h
     ui/PlotPanel.cpp
     ui/PlotPanel.h
+    ui/PlotStyle.cpp
+    ui/PlotStyle.h
     ui/PlotView.cpp
     ui/PlotView.h
     ui/SymbolListModel.cpp

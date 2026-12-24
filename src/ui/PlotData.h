@@ -1,7 +1,8 @@
 #ifndef COLDHEX_UI_PLOTDATA_H
 #define COLDHEX_UI_PLOTDATA_H
 
-#include <QColor>
+#include "ui/PlotStyle.h"
+
 #include <QString>
 
 #include <limits>
@@ -14,7 +15,7 @@ struct PlotSeries
 {
     int id = 0;
     QString name{};
-    QColor color{};
+    PlotStyle style{};
 };
 
 struct PlotSample

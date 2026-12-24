@@ -94,7 +94,9 @@ PlotPanel::PlotPanel(QWidget *parent)
                                "With Ctrl: values"));
     help->setToolTip(tr("Value axis: drag to stretch, double click for the automatic range.\n"
                         "Right click on a graph to enter a fixed range, or to show "
-                        "variables together."));
+                        "variables together.\n"
+                        "Point at a name to find its line. Click the sample in the "
+                        "Plot column to change the line."));
     help->setObjectName(QStringLiteral("dim"));
     controls->addWidget(help);
     controls->addStretch();

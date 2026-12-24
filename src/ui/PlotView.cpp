@@ -30,6 +30,11 @@ constexpr int AxisHeight = 22;
 constexpr int LaneGap = 6;
 constexpr int MinLaneHeight = 60;
 
+constexpr double LineWidth = 1.6;
+constexpr double HighlightWidth = 3;
+constexpr int DimmedAlpha = 60;
+constexpr double MarkerDistance = 90; // pixels
+
 constexpr QColor Background(0x18, 0x19, 0x1B);
 constexpr QColor Grid(0x2E, 0x30, 0x34);
 constexpr QColor Cursor(0x6B, 0x6E, 0x73);
@@ -359,29 +364,103 @@ void PlotView::drawLane(QPainter &painter, const Lane &lane)
     painter.save();
     painter.setClipRect(rect);
     painter.setRenderHint(QPainter::Antialiasing);
-    for (const PlotSeries &item : lane.series) {
-        painter.setPen(QPen(item.color, 1.6));
-        const auto points = m_data.pointsBetween(item.id, start, end);
-        // Draw the parts between interruptions one by one.
-        for (std::size_t first = 0; first < points.size();) {
-            std::size_t last = first;
-            while (last < points.size() && !std::isnan(points[last].value)) {
-                ++last;
-            }
-            const auto part = points.subspan(first, last - first);
-            if (part.size() == 1) {
-                painter.drawPoint(outline(part, rect, view).first());
-            } else if (!part.empty()) {
-                painter.drawPolyline(outline(part, rect, view));
-            }
-            first = last + 1;
+    // Interrupted lines come later, so that a line below shows in the gaps; the
+    // highlighted one is on top.
+    std::vector<PlotSeries> series = lane.series;
+    const auto isHighlighted = [this](const PlotSeries &item) { return item.id == m_highlighted; };
+    std::stable_sort(series.begin(), series.end(),
+                     [&](const PlotSeries &a, const PlotSeries &b) {
+                         return std::pair(isHighlighted(a), a.style.line)
+                             < std::pair(isHighlighted(b), b.style.line);
+                     });
+    if (std::any_of(series.begin(), series.end(), isHighlighted)) {
+        for (PlotSeries &item : series) {
+            item.style.color.setAlpha(isHighlighted(item) ? 255 : DimmedAlpha);
         }
+    }
+    for (const PlotSeries &item : series) {
+        drawLine(painter, item, rect, view, isHighlighted(item));
+    }
+    for (const PlotSeries &item : series) {
+        drawMarkers(painter, item, rect, view);
     }
     painter.restore();
 
     if (m_cursorX) {
         painter.setPen(Cursor);
         painter.drawLine(*m_cursorX, rect.top(), *m_cursorX, rect.bottom());
+    }
+}
+
+void PlotView::drawLine(QPainter &painter, const PlotSeries &series, const QRect &rect,
+                        ValueRange range, bool isHighlighted)
+{
+    const double end = endTime();
+    double start = end - m_span;
+    if (series.style.line != PlotStyle::Line::Solid) {
+        // Dashes are counted from the first point. Starting at a round time
+        // keeps them from moving along the line with every new sample.
+        const double step = m_span / 4;
+        start = std::floor(start / step) * step;
+    }
+    const double width = isHighlighted ? HighlightWidth : LineWidth;
+    const auto points = m_data.pointsBetween(series.id, start, end);
+    // Draw the parts between interruptions one by one.
+    for (std::size_t first = 0; first < points.size();) {
+        std::size_t last = first;
+        while (last < points.size() && !std::isnan(points[last].value)) {
+            ++last;
+        }
+        const auto part = points.subspan(first, last - first);
+        first = last + 1;
+        if (part.empty()) {
+            continue;
+        }
+        const QPolygonF line = outline(part, rect, range);
+        if (line.size() == 1) {
+            painter.setPen(QPen(series.style.color, width));
+            painter.drawPoint(line.first());
+            continue;
+        }
+        plotstyle::drawLine(painter, series.style, width, line);
+    }
+}
+
+// At fixed distances instead of at each sample, and for each variable at other
+// times, so that the markers of equal lines are beside each other.
+void PlotView::drawMarkers(QPainter &painter, const PlotSeries &series, const QRect &rect,
+                           ValueRange range)
+{
+    if (series.style.marker == PlotStyle::Marker::None) {
+        return;
+    }
+    const std::vector<PlotSeries> &all = m_data.series();
+    const auto position = std::find_if(all.begin(), all.end(), [&](const PlotSeries &item) {
+        return item.id == series.id;
+    });
+    const double part = static_cast<double>(position - all.begin()) * 0.382;
+    const double end = endTime();
+    const double start = end - m_span;
+    const double step = m_span * MarkerDistance / std::max(rect.width(), 1);
+    const double offset = (part - std::floor(part)) * step;
+    const auto points = m_data.pointsBetween(series.id, start, end);
+    for (double time = std::ceil((start - offset) / step) * step + offset; time <= end;
+         time += step) {
+        const auto next
+            = std::lower_bound(points.begin(), points.end(), time,
+                               [](const PlotPoint &point, double t) { return point.time < t; });
+        if (next == points.end() || next == points.begin()) {
+            continue;
+        }
+        const PlotPoint &a = *(next - 1);
+        const PlotPoint &b = *next;
+        const double value
+            = a.value + (b.value - a.value) * (time - a.time) / (b.time - a.time);
+        if (std::isnan(value) || value < range.low || value > range.high) {
+            continue;
+        }
+        const PlotPoint point{time, value};
+        plotstyle::drawMarker(painter, series.style, outline({&point, 1}, rect, range).first());
     }
 }
 
@@ -420,8 +499,9 @@ QPolygonF PlotView::outline(std::span<const PlotPoint> points, const QRect &rect
     return result;
 }
 
-void PlotView::drawLegend(QPainter &painter, const Lane &lane)
+std::vector<PlotView::LegendItem> PlotView::legendItems(const Lane &lane) const
 {
+    std::vector<LegendItem> items;
     const QRect &rect = lane.legend;
     // The value under the mouse, otherwise the one at the right border.
     const double time = m_cursorX ? timeAt(*m_cursorX) : endTime();
@@ -430,12 +510,25 @@ void PlotView::drawLegend(QPainter &painter, const Lane &lane)
         const auto value = m_data.valueAt(item.id, time);
         const QString text = value ? QStringLiteral("%1 = %2").arg(item.name).arg(*value, 0, 'g', 7)
                                    : item.name;
-        const int width = painter.fontMetrics().horizontalAdvance(text);
-        painter.fillRect(QRect(x, rect.center().y() - 4, 10, 10), item.color);
+        const int width = plotstyle::sampleSize(item.style).width() + 5
+            + fontMetrics().horizontalAdvance(text) + 4;
+        items.push_back({item, text, QRect(x, rect.top(), width, rect.height())});
+        x += width + 21;
+    }
+    return items;
+}
+
+void PlotView::drawLegend(QPainter &painter, const Lane &lane)
+{
+    const QRect &rect = lane.legend;
+    for (const LegendItem &item : legendItems(lane)) {
+        QRect sample({0, 0}, plotstyle::sampleSize(item.series.style));
+        sample.moveCenter(rect.center());
+        sample.moveLeft(item.rect.left());
+        plotstyle::drawSample(painter, item.series.style, sample);
         painter.setPen(theme::Text);
-        painter.drawText(QRect(x + 15, rect.top(), width + 4, rect.height()), Qt::AlignVCenter,
-                         text);
-        x += width + 40;
+        painter.drawText(item.rect.adjusted(sample.width() + 5, 0, 0, 0), Qt::AlignVCenter,
+                         item.text);
     }
     if (fixedRange(lane.scaleId)) {
         const QString text = tr("Fixed range");
@@ -537,6 +630,14 @@ void PlotView::mouseMoveEvent(QMouseEvent *event)
         } else {
             unsetCursor();
         }
+        m_highlighted.reset();
+        if (const auto lane = laneAt(position.y())) {
+            for (const LegendItem &item : legendItems(*lane)) {
+                if (item.rect.contains(position)) {
+                    m_highlighted = item.series.id;
+                }
+            }
+        }
         break;
     case Drag::Time:
         if (moved.x() != 0) {
@@ -585,6 +686,7 @@ void PlotView::mouseDoubleClickEvent(QMouseEvent *event)
 void PlotView::leaveEvent(QEvent *)
 {
     m_cursorX.reset();
+    m_highlighted.reset();
     refresh();
 }
 

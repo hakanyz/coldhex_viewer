@@ -12,6 +12,8 @@
 // With Ctrl, the wheel and dragging change the range of the values instead.
 // Dragging the value axis stretches it, and a double click on it returns to the
 // automatic range. The context menu asks for a fixed range.
+//
+// With the mouse on the name of a line, the other lines of its graph are dimmed.
 class PlotView : public QWidget
 {
     Q_OBJECT
@@ -47,6 +49,8 @@ public:
 
     double endTime() const;
 
+    std::optional<int> highlighted() const { return m_highlighted; }
+
 signals:
     void zoomed();
     void followingChanged(bool following);
@@ -74,6 +78,12 @@ private:
         QRect legend{};
         QRect graph{};
     };
+    struct LegendItem
+    {
+        PlotSeries series{};
+        QString text{};
+        QRect rect{}; // sample and text
+    };
     enum class Drag { None, Time, MoveValues, StretchValues };
 
     // Drops removed variables and adds a graph for each new one.
@@ -89,7 +99,12 @@ private:
     double timeAt(double x) const;
     double xOf(double time) const;
     void setEnd(double time);
+    std::vector<LegendItem> legendItems(const Lane &lane) const;
     void drawLane(QPainter &painter, const Lane &lane);
+    void drawLine(QPainter &painter, const PlotSeries &series, const QRect &rect,
+                  ValueRange range, bool isHighlighted);
+    void drawMarkers(QPainter &painter, const PlotSeries &series, const QRect &rect,
+                     ValueRange range);
     void drawLegend(QPainter &painter, const Lane &lane);
     void drawTimeAxis(QPainter &painter, const QRect &rect);
     QPolygonF outline(std::span<const PlotPoint> points, const QRect &rect, ValueRange range) const;
@@ -101,6 +116,7 @@ private:
     std::vector<Graph> m_graphs; // the separate graphs, from top to bottom
     std::optional<ValueRange> m_commonRange;
     std::optional<int> m_cursorX;
+    std::optional<int> m_highlighted; // id of the variable
     Drag m_drag = Drag::None;
     QPoint m_dragStart;
     double m_dragEnd = 0;

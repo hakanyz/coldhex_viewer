@@ -5,6 +5,7 @@
 #include <QTimer>
 #include <QTreeView>
 
+class QMenu;
 class WatchTreeModel;
 
 // Shows a WatchTreeModel, reports which rows are on screen, and keeps the
@@ -21,15 +22,19 @@ public:
     void removeSelected();
     // Opens the editor of the add row.
     void addExpression();
+    // Opens the menu for the line of a plotted row.
+    void showPlotStyleMenu(const QModelIndex &index, const QPoint &globalPosition);
 
 signals:
     void visibleRowsChanged();
 
 protected:
     void resizeEvent(QResizeEvent *event) override;
+    void mouseMoveEvent(QMouseEvent *event) override;
     void contextMenuEvent(QContextMenuEvent *event) override;
 
 private:
+    void fillPlotStyleMenu(QMenu *menu, const QModelIndex &index);
     void saveExpanded(const QModelIndex &parent);
     void restoreExpanded(const QModelIndex &parent);
 

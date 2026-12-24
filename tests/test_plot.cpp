@@ -11,6 +11,7 @@
 #include <QContextMenuEvent>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QElapsedTimer>
 #include <QLineEdit>
 #include <QMenu>
 #include <QPushButton>
@@ -47,10 +48,16 @@ private slots:
     void viewAsksForRange();
     void viewSharesGraphs();
     void panelKeepsTimeAxisVisible();
+    void viewShowsEqualLines_data();
+    void viewShowsEqualLines();
+    void viewDrawsNoisyLinesFast();
+    void viewHighlightsNamedLine();
 
     void modelPlotsRowsThatAreNotVisible();
     void modelKeepsPlotsAfterRebuild();
     void modelStopsPlottingRemovedRows();
+    void modelKeepsPlotStyle();
+    void watchViewChangesPlotStyle();
 
     void windowPlotsLiveValues();
     void windowShowsPlotInOwnWindow();
@@ -59,6 +66,13 @@ private:
     static std::vector<PlotSeries> twoSeries()
     {
         return {{1, "a", Qt::red}, {2, "b", Qt::green}};
+    }
+    // Does not depend on the real mouse cursor.
+    static void moveMouse(QWidget &widget, QPointF position, Qt::MouseButtons buttons = {})
+    {
+        QMouseEvent event(QEvent::MouseMove, position, widget.mapToGlobal(position), Qt::NoButton,
+                          buttons, Qt::NoModifier);
+        QApplication::sendEvent(&widget, &event);
     }
     // Counts also the blended pixels at the edge of a smooth line.
     static int countPixels(const QImage &image, const QColor &color)
@@ -294,7 +308,7 @@ void TestPlot::viewChangesValueRange()
     };
     const auto drag = [&](int x, int from, int to, Qt::KeyboardModifiers modifiers) {
         QTest::mousePress(&view, Qt::LeftButton, modifiers, {x, from});
-        QTest::mouseMove(&view, {x, to});
+        moveMouse(view, QPointF(x, to), Qt::LeftButton);
         QTest::mouseRelease(&view, Qt::LeftButton, modifiers, {x, to});
     };
     const auto size = [&] { return view.fixedRange(1)->high - view.fixedRange(1)->low; };
@@ -311,7 +325,7 @@ void TestPlot::viewChangesValueRange()
     // Dragging moves the curve with the mouse.
     view.setFixedRange(1, ValueRange{0, 100});
     drag(300, 100, 150, Qt::ControlModifier);
-    QTRY_VERIFY(view.fixedRange(1)->low > 24);
+    QVERIFY(view.fixedRange(1)->low > 24);
     QVERIFY(view.fixedRange(1)->low < 26);
     QVERIFY(std::abs(size() - 100) < 1e-9);
     QVERIFY(view.isFollowing());
@@ -319,7 +333,7 @@ void TestPlot::viewChangesValueRange()
     // Stretching the axis keeps the middle.
     view.setFixedRange(1, ValueRange{0, 100});
     drag(30, 150, 100, {});
-    QTRY_VERIFY(size() < 99);
+    QVERIFY(size() < 99);
     QVERIFY(std::abs(view.fixedRange(1)->low + view.fixedRange(1)->high - 100) < 1e-9);
 
     // A double click in the graph does not touch the range, on the axis it does.
@@ -510,6 +524,84 @@ void TestPlot::panelKeepsTimeAxisVisible()
     QCOMPARE(axis(), top);
 }
 
+void TestPlot::viewShowsEqualLines_data()
+{
+    using Line = PlotStyle::Line;
+    using Marker = PlotStyle::Marker;
+    QTest::addColumn<PlotStyle>("red");
+    QTest::addColumn<PlotStyle>("green");
+    // Whatever comes first in the list, both have to be visible.
+    QTest::newRow("dashed first") << PlotStyle{Qt::red, Line::Dashed} << PlotStyle{Qt::green};
+    QTest::newRow("dashed last") << PlotStyle{Qt::red} << PlotStyle{Qt::green, Line::Dashed};
+    QTest::newRow("dotted on dashed")
+        << PlotStyle{Qt::red, Line::Dotted} << PlotStyle{Qt::green, Line::Dashed};
+    QTest::newRow("markers") << PlotStyle{Qt::red, Line::Solid, Marker::Triangle}
+                             << PlotStyle{Qt::green, Line::Solid, Marker::Circle};
+    QTest::newRow("marker on one")
+        << PlotStyle{Qt::red, Line::Solid, Marker::Square} << PlotStyle{Qt::green};
+}
+
+void TestPlot::viewShowsEqualLines()
+{
+    QFETCH(PlotStyle, red);
+    QFETCH(PlotStyle, green);
+    PlotData data;
+    data.setSeries({{1, "a", red}, {2, "b", green}});
+    for (int i = 0; i <= 100; ++i) {
+        data.append(i * 0.1, {{1, std::sin(i * 0.1)}, {2, std::sin(i * 0.1)}});
+    }
+    PlotView view(data);
+    view.resize(700, 300);
+    view.setSeparate(false);
+    const QImage graph = view.grab().toImage().copy(76, 24, 600, 240); // without the legend
+    QVERIFY(countPixels(graph, Qt::red) > 100);
+    QVERIFY(countPixels(graph, Qt::green) > 100);
+}
+
+void TestPlot::viewDrawsNoisyLinesFast()
+{
+    PlotData data;
+    PlotSeries series{1, "a", {Qt::red, PlotStyle::Line::Solid, PlotStyle::Marker::Circle}};
+    data.setSeries({series});
+    for (int i = 0; i < 100'000; ++i) {
+        data.append(i * 0.0001, {{1, i % 2 ? 1.0 : -1.0}});
+    }
+    PlotView view(data);
+    view.resize(1800, 900);
+    view.grab();
+    for (const auto line : {PlotStyle::Line::Solid, PlotStyle::Line::Dashed,
+                            PlotStyle::Line::Dotted}) {
+        series.style.line = line;
+        data.setSeries({series});
+        QElapsedTimer timer;
+        timer.start();
+        view.grab();
+        QVERIFY(timer.elapsed() < 500); // far more than needed, for slow computers
+    }
+}
+
+void TestPlot::viewHighlightsNamedLine()
+{
+    PlotData data;
+    data.setSeries(twoSeries());
+    for (int i = 0; i <= 100; ++i) {
+        data.append(i * 0.1, {{1, 1}, {2, 2}});
+    }
+    PlotView view(data);
+    view.resize(600, 300);
+    view.setSeparate(false);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    const auto graph = [&] { return view.grab().toImage().copy(76, 24, 500, 240); };
+    const int normal = countPixels(graph(), Qt::red);
+
+    moveMouse(view, {82, 11});
+    QCOMPARE(view.highlighted(), std::optional(1));
+    QVERIFY(countPixels(graph(), Qt::red) > normal);
+    moveMouse(view, {300, 150});
+    QVERIFY(!view.highlighted());
+}
+
 void TestPlot::modelPlotsRowsThatAreNotVisible()
 {
     WatchTreeModel model;
@@ -526,7 +618,7 @@ void TestPlot::modelPlotsRowsThatAreNotVisible()
     QCOMPARE(series.size(), 2u);
     QCOMPARE(series[0].name, "g_sensor.position.x");
     QCOMPARE(series[1].name, "g_sensor.samples[2]");
-    QVERIFY(series[0].color != series[1].color);
+    QVERIFY(series[0].style.color != series[1].style.color);
 
     // A struct and a pointer cannot be plotted.
     QVERIFY(!(model.flags(sensor.siblingAtColumn(WatchTreeModel::PlotColumn))
@@ -574,6 +666,88 @@ void TestPlot::modelStopsPlottingRemovedRows()
     model.removeVariables({model.index(0, 0)});
     QCOMPARE(model.plottedSeries().size(), 1u);
     QCOMPARE(model.plottedSeries()[0].name, "g_i32");
+}
+
+void TestPlot::modelKeepsPlotStyle()
+{
+    WatchTreeModel model;
+    model.setSymbols(m_symbols);
+    const QModelIndex first = model.addVariable(*m_symbols->findVariable("g_u8"));
+    const QModelIndex second = model.addVariable(*m_symbols->findVariable("g_i32"));
+    QVERIFY(!model.plotStyle(first));
+    model.setPlotStyle(first, {Qt::white}); // not plotted
+    QVERIFY(!model.plotStyle(first));
+
+    model.setPlotted(first, true);
+    PlotStyle style = *model.plotStyle(first);
+    QCOMPARE(style.color, theme::plotColors()[0]);
+    style.line = PlotStyle::Line::Dashed;
+    style.marker = PlotStyle::Marker::Circle;
+    QSignalSpy changes(&model, &WatchTreeModel::plotsChanged);
+    model.setPlotStyle(first, style);
+    QCOMPARE(changes.size(), 1);
+    QVERIFY(model.plottedSeries().at(0).style == style);
+
+    // A color that was not chosen stays automatic.
+    model.setPlotted(first, false);
+    model.setPlotted(second, true);
+    model.setPlotted(first, true);
+    QCOMPARE(model.plotStyle(first)->color, theme::plotColors()[1]);
+    QVERIFY(model.plotStyle(first)->line == PlotStyle::Line::Dashed);
+
+    style.color = QColor(1, 2, 3);
+    model.setPlotStyle(first, style);
+    model.setPlotted(first, false);
+    model.setPlotted(first, true);
+    QVERIFY(model.plotStyle(first) == style);
+    model.setSymbols(m_symbols);
+    QVERIFY(model.plottedSeries().at(0).style == style);
+}
+
+void TestPlot::watchViewChangesPlotStyle()
+{
+    WatchTreeModel model;
+    model.setSymbols(m_symbols);
+    WatchView view;
+    view.setWatchModel(&model);
+    view.resize(1000, 300);
+    const QModelIndex row = model.addVariable(*m_symbols->findVariable("g_u8"))
+                                .siblingAtColumn(WatchTreeModel::PlotColumn);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    const QRect cell = view.visualRect(row);
+    const QPoint box(cell.left() + 10, cell.center().y());
+    const QPoint sample(cell.left() + 32, cell.center().y());
+
+    QTest::mouseClick(view.viewport(), Qt::LeftButton, {}, sample);
+    QVERIFY(!QApplication::activePopupWidget()); // not plotted
+    QTest::mouseClick(view.viewport(), Qt::LeftButton, {}, box);
+    QVERIFY(model.plotStyle(row));
+    QVERIFY(!QApplication::activePopupWidget());
+    QVERIFY(!row.data(Qt::ToolTipRole).toString().isEmpty());
+    moveMouse(*view.viewport(), sample);
+    QCOMPARE(view.viewport()->cursor().shape(), Qt::PointingHandCursor);
+    moveMouse(*view.viewport(), QPointF(20, sample.y()));
+    QCOMPARE(view.viewport()->cursor().shape(), Qt::ArrowCursor);
+
+    const auto choose = [&](const char *text) {
+        QTest::mouseClick(view.viewport(), Qt::LeftButton, {}, sample);
+        auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+        QVERIFY(menu);
+        QAction *found = nullptr;
+        for (QAction *action : menu->findChildren<QAction *>()) {
+            found = action->text() == QLatin1String(text) ? action : found;
+        }
+        QVERIFY(found);
+        found->trigger();
+        menu->close();
+    };
+    choose("Dashed line");
+    choose("Triangle");
+    choose("Red");
+    const PlotStyle expected{theme::plotColors()[4], PlotStyle::Line::Dashed,
+                             PlotStyle::Marker::Triangle};
+    QVERIFY(model.plotStyle(row) == expected);
 }
 
 void TestPlot::windowPlotsLiveValues()
