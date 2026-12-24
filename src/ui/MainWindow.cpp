@@ -367,14 +367,16 @@ void MainWindow::createCentralArea()
                     : tr("%1 cannot be written.").arg(name));
     });
 
-    auto *splitter = new QSplitter(Qt::Vertical);
-    splitter->setChildrenCollapsible(false);
-    splitter->addWidget(group);
-    splitter->addWidget(m_plotPanel);
-    splitter->setSizes({500, 400});
+    connect(m_plotPanel, &PlotPanel::ownWindowRequested, this, &MainWindow::setPlotWindow);
+
+    m_splitter = new QSplitter(Qt::Vertical);
+    m_splitter->setChildrenCollapsible(false);
+    m_splitter->addWidget(group);
+    m_splitter->addWidget(m_plotPanel);
+    m_splitter->setSizes({500, 400});
     auto *central = new QWidget;
     auto *layout = new QVBoxLayout(central);
-    layout->addWidget(splitter);
+    layout->addWidget(m_splitter);
     setCentralWidget(central);
 
     m_stateLabel = new QLabel;
@@ -487,6 +489,23 @@ void MainWindow::showElfError(ElfError error, const QString &detail)
         text += QLatin1Char(' ') + tr("The variables loaded before are kept.");
     }
     log(LogLevel::Error, text);
+}
+
+void MainWindow::setPlotWindow(bool ownWindow)
+{
+    if (ownWindow) {
+        m_splitterState = m_splitter->saveState();
+        m_plotPanel->setParent(this, Qt::Window);
+        m_plotPanel->setWindowTitle(tr("Plot - %1").arg(QApplication::applicationName()));
+        if (!m_plotPanel->restoreGeometry(m_plotWindowGeometry)) {
+            m_plotPanel->resize(1000, 600);
+        }
+    } else {
+        m_plotWindowGeometry = m_plotPanel->saveGeometry();
+        m_splitter->addWidget(m_plotPanel);
+        m_splitter->restoreState(m_splitterState);
+    }
+    m_plotPanel->setVisible(!m_watchModel->plottedSeries().empty());
 }
 
 void MainWindow::addSelectedVariables()

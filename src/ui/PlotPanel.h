@@ -23,7 +23,13 @@ public:
     void breakLines();
 
 signals:
+    // The user wants the plot in a window of its own, or back in its place.
+    void ownWindowRequested(bool ownWindow);
     void exported(const QString &path, bool success);
+
+protected:
+    // Closing the window puts the plot back in its place.
+    void closeEvent(QCloseEvent *event) override;
 
 private:
     void exportCsv();
@@ -32,6 +38,7 @@ private:
     PlotView *m_view = nullptr;
     QComboBox *m_spanBox = nullptr;
     QToolButton *m_liveButton = nullptr;
+    QToolButton *m_windowButton = nullptr;
 };
 
 #endif // COLDHEX_UI_PLOTPANEL_H

@@ -13,6 +13,7 @@ class QComboBox;
 class QLabel;
 class QLineEdit;
 class QSortFilterProxyModel;
+class QSplitter;
 class QToolButton;
 class QTreeView;
 class SymbolListModel;
@@ -63,6 +64,7 @@ private:
     std::vector<MemoryRegion> expectedProgram() const;
 
     void log(LogLevel level, const QString &text);
+    void setPlotWindow(bool ownWindow);
 
     ElfLoader m_loader;
     std::shared_ptr<const ElfSymbols> m_symbols;
@@ -97,6 +99,9 @@ private:
     QTreeView *m_symbolView = nullptr;
     WatchView *m_watchView = nullptr;
     PlotPanel *m_plotPanel = nullptr;
+    QSplitter *m_splitter = nullptr; // watch list and plot
+    QByteArray m_splitterState;
+    QByteArray m_plotWindowGeometry;
     ConsoleDock *m_console = nullptr;
     QLabel *m_stateLabel = nullptr;
     QLabel *m_rateLabel = nullptr;

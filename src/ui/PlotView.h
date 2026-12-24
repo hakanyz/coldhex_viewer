@@ -8,6 +8,10 @@
 
 // Draws PlotData over time. The wheel zooms, dragging moves back in time, and a
 // double click returns to the latest samples.
+//
+// With Ctrl, the wheel and dragging change the range of the values instead.
+// Dragging the value axis stretches it, and a double click on it returns to the
+// automatic range. The context menu asks for a fixed range.
 class PlotView : public QWidget
 {
     Q_OBJECT
@@ -25,8 +29,21 @@ public:
     void setFollowing(bool following);
     bool isFollowing() const { return !m_fixedEnd; }
 
-    // One graph for each variable, or all in one graph with a common scale.
+    // Separate graphs, or all variables in one graph with a common scale.
     void setSeparate(bool separate);
+
+    // Among the separate graphs: moves all variables of the first graph to the
+    // second one, or gives a variable a graph of its own. The graphs are named
+    // by any of their variables.
+    void joinGraphs(int seriesId, int targetSeriesId);
+    void splitGraph(int seriesId);
+
+    // A graph without a fixed range shows all values of the visible time.
+    // `scaleId` is any variable of the graph, or CommonScale for the graph with
+    // all variables. A range that cannot be drawn is ignored.
+    static constexpr int CommonScale = -1;
+    void setFixedRange(int scaleId, std::optional<ValueRange> range);
+    std::optional<ValueRange> fixedRange(int scaleId) const;
 
     double endTime() const;
 
@@ -42,16 +59,38 @@ protected:
     void mouseReleaseEvent(QMouseEvent *event) override;
     void mouseDoubleClickEvent(QMouseEvent *event) override;
     void leaveEvent(QEvent *event) override;
+    void contextMenuEvent(QContextMenuEvent *event) override;
 
 private:
-    std::vector<std::vector<PlotSeries>> lanes() const;
+    struct Graph
+    {
+        std::vector<int> seriesIds{};
+        std::optional<ValueRange> fixedRange{};
+    };
+    struct Lane
+    {
+        int scaleId = CommonScale;
+        std::vector<PlotSeries> series{};
+        QRect legend{};
+        QRect graph{};
+    };
+    enum class Drag { None, Time, MoveValues, StretchValues };
+
+    // Drops removed variables and adds a graph for each new one.
+    void updateGraphs();
+    std::optional<std::size_t> graphOf(int seriesId) const;
+    std::vector<Lane> lanes() const;
+    std::optional<Lane> laneAt(double y) const;
+    ValueRange visibleRange(const Lane &lane) const;
+    void askForRange(int scaleId, ValueRange current);
     void updateMinimumHeight();
     QRect plotArea() const; // horizontal extent of all graphs
+    QRect timeAxis() const; // at the bottom of the visible part
     double timeAt(double x) const;
     double xOf(double time) const;
     void setEnd(double time);
-    void drawLane(QPainter &painter, const QRect &rect, const std::vector<PlotSeries> &series);
-    void drawLegend(QPainter &painter, const QRect &rect, const std::vector<PlotSeries> &series);
+    void drawLane(QPainter &painter, const Lane &lane);
+    void drawLegend(QPainter &painter, const Lane &lane);
     void drawTimeAxis(QPainter &painter, const QRect &rect);
     QPolygonF outline(std::span<const PlotPoint> points, const QRect &rect, ValueRange range) const;
 
@@ -59,10 +98,14 @@ private:
     double m_span = 10;
     std::optional<double> m_fixedEnd;
     bool m_separate = true;
+    std::vector<Graph> m_graphs; // the separate graphs, from top to bottom
+    std::optional<ValueRange> m_commonRange;
     std::optional<int> m_cursorX;
-    int m_dragX = 0;
+    Drag m_drag = Drag::None;
+    QPoint m_dragStart;
     double m_dragEnd = 0;
-    bool m_dragging = false;
+    Lane m_dragLane;
+    ValueRange m_dragRange;
     QTimer m_refreshTimer;
 };
 

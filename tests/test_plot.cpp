@@ -8,7 +8,16 @@
 
 #include <QAction>
 #include <QComboBox>
+#include <QContextMenuEvent>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QLineEdit>
+#include <QMenu>
+#include <QPushButton>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QSignalSpy>
+#include <QToolButton>
 #include <QWheelEvent>
 #include <QtTest>
 
@@ -32,12 +41,19 @@ private slots:
     void viewShowsSpikesWithManySamples();
     void viewSurvivesUnusualValues();
     void viewZoomsAndMoves();
+    void viewChangesValueRange();
+    void viewKeepsRangePerGraph();
+    void viewDrawsFixedRange();
+    void viewAsksForRange();
+    void viewSharesGraphs();
+    void panelKeepsTimeAxisVisible();
 
     void modelPlotsRowsThatAreNotVisible();
     void modelKeepsPlotsAfterRebuild();
     void modelStopsPlottingRemovedRows();
 
     void windowPlotsLiveValues();
+    void windowShowsPlotInOwnWindow();
 
 private:
     static std::vector<PlotSeries> twoSeries()
@@ -259,6 +275,241 @@ void TestPlot::viewZoomsAndMoves()
     QCOMPARE(view.span(), 0.05);
 }
 
+void TestPlot::viewChangesValueRange()
+{
+    PlotData data;
+    data.setSeries({{1, "a", Qt::red}});
+    for (int i = 0; i <= 100; ++i) {
+        data.append(i * 0.1, {{1, double(i)}});
+    }
+    PlotView view(data);
+    view.resize(600, 251); // the graph is from y = 22 to y = 222
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    const auto wheel = [&](int y, int delta) {
+        const QPointF position(300, y);
+        QWheelEvent event(position, view.mapToGlobal(position), {}, {0, delta}, Qt::NoButton,
+                          Qt::ControlModifier, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(&view, &event);
+    };
+    const auto drag = [&](int x, int from, int to, Qt::KeyboardModifiers modifiers) {
+        QTest::mousePress(&view, Qt::LeftButton, modifiers, {x, from});
+        QTest::mouseMove(&view, {x, to});
+        QTest::mouseRelease(&view, Qt::LeftButton, modifiers, {x, to});
+    };
+    const auto size = [&] { return view.fixedRange(1)->high - view.fixedRange(1)->low; };
+    QVERIFY(!view.fixedRange(1));
+
+    // The automatic range is -6 to 106. The time stays.
+    wheel(222, 120);
+    QVERIFY(view.fixedRange(1));
+    QCOMPARE(view.fixedRange(1)->low, -6.0);
+    QCOMPARE(size(), 112 / 1.25);
+    QCOMPARE(view.span(), 10.0);
+    QVERIFY(view.isFollowing());
+
+    // Dragging moves the curve with the mouse.
+    view.setFixedRange(1, ValueRange{0, 100});
+    drag(300, 100, 150, Qt::ControlModifier);
+    QTRY_VERIFY(view.fixedRange(1)->low > 24);
+    QVERIFY(view.fixedRange(1)->low < 26);
+    QVERIFY(std::abs(size() - 100) < 1e-9);
+    QVERIFY(view.isFollowing());
+
+    // Stretching the axis keeps the middle.
+    view.setFixedRange(1, ValueRange{0, 100});
+    drag(30, 150, 100, {});
+    QTRY_VERIFY(size() < 99);
+    QVERIFY(std::abs(view.fixedRange(1)->low + view.fixedRange(1)->high - 100) < 1e-9);
+
+    // A double click in the graph does not touch the range, on the axis it does.
+    QTest::mouseDClick(&view, Qt::LeftButton, {}, {300, 100});
+    QVERIFY(view.fixedRange(1));
+    QTest::mouseDClick(&view, Qt::LeftButton, {}, {30, 100});
+    QVERIFY(!view.fixedRange(1));
+
+    // The limits of the numbers are never passed.
+    for (const int delta : {120, -120}) {
+        for (int i = 0; i < 4000; ++i) {
+            wheel(100, delta);
+        }
+        QVERIFY(std::isfinite(size()));
+        QVERIFY(size() > 0);
+        view.grab();
+    }
+    const ValueRange last = *view.fixedRange(1);
+    view.setFixedRange(1, ValueRange{5, 5});
+    view.setFixedRange(1, ValueRange{5, 4});
+    view.setFixedRange(1, ValueRange{0, double(NAN)});
+    QCOMPARE(view.fixedRange(1)->high, last.high);
+}
+
+void TestPlot::viewKeepsRangePerGraph()
+{
+    PlotData data;
+    data.setSeries(twoSeries());
+    data.append(0, {{1, 3}, {2, 1000}});
+    PlotView view(data);
+    view.resize(600, 400);
+    view.setFixedRange(2, ValueRange{0, 10});
+    QVERIFY(!view.fixedRange(1));
+    QVERIFY(!view.fixedRange(PlotView::CommonScale));
+
+    // The graph with all variables has its own range.
+    view.setSeparate(false);
+    view.setFixedRange(PlotView::CommonScale, ValueRange{0, 5});
+    view.setSeparate(true);
+    QCOMPARE(view.fixedRange(2)->high, 10.0);
+    QCOMPARE(view.fixedRange(PlotView::CommonScale)->high, 5.0);
+
+    // Forgotten together with the variable.
+    data.setSeries({{1, "a", Qt::red}});
+    view.refresh();
+    QVERIFY(!view.fixedRange(2));
+    QVERIFY(view.fixedRange(PlotView::CommonScale));
+}
+
+void TestPlot::viewDrawsFixedRange()
+{
+    PlotData data;
+    data.setSeries({{1, "a", Qt::red}});
+    for (int i = 0; i <= 100; ++i) {
+        data.append(i * 0.1, {{1, i == 50 ? 1e300 : 3.0}});
+    }
+    PlotView view(data);
+    view.resize(600, 300);
+    view.setFixedRange(1, ValueRange{0, 10});
+    QVERIFY(countPixels(view.grab().toImage(), Qt::red) > 400);
+    // Outside: only the legend and the spike are left.
+    view.setFixedRange(1, ValueRange{5, 10});
+    const QImage image = view.grab().toImage().copy(76, 30, 200, 200);
+    QCOMPARE(countPixels(image, Qt::red), 0);
+}
+
+void TestPlot::viewAsksForRange()
+{
+    PlotData data;
+    data.setSeries({{1, "a", Qt::red}});
+    data.append(0, {{1, 3}});
+    PlotView view(data);
+    view.resize(600, 300);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    const auto choose = [&](int index) {
+        QContextMenuEvent event(QContextMenuEvent::Mouse, {300, 100},
+                                view.mapToGlobal(QPoint(300, 100)));
+        QApplication::sendEvent(&view, &event);
+        auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+        QVERIFY(menu);
+        QCOMPARE(menu->actions().at(1)->isEnabled(), view.fixedRange(1).has_value());
+        menu->actions().at(index)->trigger();
+        menu->close();
+    };
+    choose(0);
+    auto *dialog = view.findChild<QDialog *>("rangeDialog");
+    QVERIFY(dialog);
+    auto *low = dialog->findChild<QLineEdit *>("low");
+    auto *high = dialog->findChild<QLineEdit *>("high");
+    auto *ok = dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok);
+    QVERIFY(ok->isEnabled());
+    low->setText("20");
+    high->setText("abc");
+    QVERIFY(!ok->isEnabled());
+    high->setText("10");
+    QVERIFY(!ok->isEnabled());
+    low->setText("-2.5");
+    QVERIFY(ok->isEnabled());
+    ok->click();
+    QVERIFY(view.fixedRange(1));
+    QCOMPARE(view.fixedRange(1)->low, -2.5);
+    QCOMPARE(view.fixedRange(1)->high, 10.0);
+
+    choose(1);
+    QVERIFY(!view.fixedRange(1));
+}
+
+void TestPlot::viewSharesGraphs()
+{
+    PlotData data;
+    data.setSeries({{1, "a", Qt::red}, {2, "b", Qt::green}, {3, "c", Qt::blue}});
+    for (int i = 0; i <= 100; ++i) {
+        data.append(i * 0.1, {{1, 3}, {2, 1000}, {3, 5}});
+    }
+    PlotView view(data);
+    view.resize(600, 400);
+    view.refresh();
+    QCOMPARE(view.minimumHeight(), 3 * (22 + 60 + 6) + 22);
+    view.setFixedRange(2, ValueRange{0, 2000});
+    view.joinGraphs(1, 2);
+    QCOMPARE(view.minimumHeight(), 2 * (22 + 60 + 6) + 22);
+    // One graph now, so one range; the target keeps its own.
+    QCOMPARE(view.fixedRange(1)->high, 2000.0);
+    QVERIFY(!view.fixedRange(3));
+    const QImage image = view.grab().toImage();
+    QVERIFY(countPixels(image, Qt::red) > 400);
+    QVERIFY(countPixels(image, Qt::green) > 400);
+
+    view.joinGraphs(1, 1);
+    view.joinGraphs(1, 2);
+    view.joinGraphs(1, 99);
+    view.splitGraph(3); // alone already
+    QCOMPARE(view.minimumHeight(), 2 * (22 + 60 + 6) + 22);
+
+    // A removed variable leaves the others together.
+    data.setSeries({{2, "b", Qt::green}, {3, "c", Qt::blue}});
+    view.refresh();
+    QCOMPARE(view.fixedRange(2)->high, 2000.0);
+    view.joinGraphs(3, 2);
+    QCOMPARE(view.minimumHeight(), 22 + 60 + 6 + 22);
+
+    view.splitGraph(2);
+    QCOMPARE(view.minimumHeight(), 2 * (22 + 60 + 6) + 22);
+    QVERIFY(!view.fixedRange(2));
+    QCOMPARE(view.fixedRange(3)->high, 2000.0);
+    data.setSeries({});
+    view.refresh();
+    view.grab();
+}
+
+void TestPlot::panelKeepsTimeAxisVisible()
+{
+    PlotPanel panel;
+    std::vector<PlotSeries> series;
+    std::vector<PlotSample> samples;
+    for (int i = 0; i < 12; ++i) {
+        series.push_back({i, "v", Qt::red});
+        samples.push_back({i, 1});
+    }
+    panel.setSeries(series);
+    panel.addSamples(0, samples);
+    panel.addSamples(20, samples);
+    panel.resize(800, 400);
+    panel.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&panel));
+    auto *scroll = panel.findChild<QScrollArea *>();
+    QVERIFY(scroll->verticalScrollBar()->maximum() > 100);
+
+    // The same picture of the time axis at each position and size.
+    const auto axis = [&] {
+        const QImage image = scroll->viewport()->grab().toImage();
+        return image.copy(0, image.height() - 20, image.width(), 20);
+    };
+    const QImage top = axis();
+    int textPixels = 0;
+    for (int x = 0; x < top.width(); ++x) {
+        for (int y = 0; y < top.height(); ++y) {
+            textPixels += top.pixelColor(x, y).lightness() > 100;
+        }
+    }
+    QVERIFY(textPixels > 20);
+    for (const int value : {37, 150, scroll->verticalScrollBar()->maximum()}) {
+        scroll->verticalScrollBar()->setValue(value);
+        QCOMPARE(axis(), top);
+    }
+    panel.resize(800, 520);
+    QCOMPARE(axis(), top);
+}
+
 void TestPlot::modelPlotsRowsThatAreNotVisible()
 {
     WatchTreeModel model;
@@ -363,6 +614,60 @@ void TestPlot::windowPlotsLiveValues()
 
     trigger("Plot"); // the same rows again: off
     QTRY_VERIFY(!panel->isVisible());
+}
+
+void TestPlot::windowShowsPlotInOwnWindow()
+{
+    MainWindow window;
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto *symbols = window.findChild<QTreeView *>("symbols");
+    auto *watch = window.findChild<WatchView *>("watch");
+    auto *panel = window.findChild<PlotPanel *>("plotPanel");
+    auto *button = window.findChild<QToolButton *>("plotWindow");
+    const auto trigger = [&](const char *text) {
+        for (QAction *action : window.findChildren<QAction *>()) {
+            if (action->text() == QLatin1String(text)) {
+                action->trigger();
+                return;
+            }
+        }
+        QFAIL(text);
+    };
+    window.openElf(COLDHEX_FIXTURE_DIR "/sample.elf");
+    QTRY_COMPARE(symbols->model()->rowCount(), 10);
+    symbols->selectAll();
+    trigger("Add");
+    watch->selectAll();
+    trigger("Plot");
+    QTRY_VERIFY(panel->isVisible());
+    QVERIFY(!panel->isWindow());
+
+    button->click();
+    QVERIFY(panel->isWindow());
+    QVERIFY(panel->isVisible());
+
+    // Closing it puts the plot back.
+    panel->close();
+    QTRY_VERIFY(!panel->isWindow());
+    QVERIFY(panel->isVisible());
+    QVERIFY(!button->isChecked());
+
+    // Hidden without plots, and still a window with the next one.
+    button->click();
+    trigger("Plot");
+    QTRY_VERIFY(!panel->isVisible());
+    watch->selectAll();
+    trigger("Plot");
+    QTRY_VERIFY(panel->isVisible());
+    QVERIFY(panel->isWindow());
+
+    // It does not keep the application running after the main window.
+    QTimer::singleShot(0, &window, &QWidget::close);
+    QTimer timeout;
+    connect(&timeout, &QTimer::timeout, qApp, [] { QApplication::exit(1); });
+    timeout.start(3000);
+    QCOMPARE(QApplication::exec(), 0);
 }
 
 QTEST_MAIN(TestPlot)
