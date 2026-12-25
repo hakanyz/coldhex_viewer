@@ -22,6 +22,7 @@ link="-Wl,-z,max-page-size=0x1000 -Wl,--build-id=none -Wl,-Ttext=0x08000000 -Wl,
 
 "$GCC" $common -std=c11 -gdwarf-5 $link sample.c -o sample.elf
 "$GCC_OLD" $common -std=c11 -gdwarf-4 $link sample.c -o sample_dwarf4.elf
+"$GCC_OLD" $common -std=c11 -gdwarf-4 $link sample_text.c -o sample_text.elf
 "$GCC" $common -std=c++14 -gdwarf-5 -fno-exceptions -fno-rtti \
     -ffunction-sections -fdata-sections -Wl,--gc-sections $link \
     sample_cpp.cpp -o sample_cpp.elf

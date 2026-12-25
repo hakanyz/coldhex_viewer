@@ -23,7 +23,7 @@ constexpr double MaxSpan = 3600;
 constexpr double ZoomPerStep = 1.25;
 constexpr double StretchPixels = 100; // dragging this far changes the range by e
 
-constexpr int LeftMargin = 76;
+constexpr int LeftMargin = 76; // for ten digits
 constexpr int RightMargin = 14;
 constexpr int LegendHeight = 22;
 constexpr int AxisHeight = 22;
@@ -62,8 +62,8 @@ double niceStep(double range, int count)
 
 QString tickText(double value, double step)
 {
-    if (std::abs(value) >= 1e7) {
-        return QString::number(value, 'g', 6);
+    if (std::abs(value) >= 1e10) {
+        return QString::number(value, 'g', 6); // more digits do not fit
     }
     const int decimals = std::clamp(-static_cast<int>(std::floor(std::log10(step) + 1e-9)), 0, 9);
     // Avoids "-0".
@@ -523,7 +523,11 @@ std::vector<PlotView::LegendItem> PlotView::legendItems(const Lane &lane) const
     int x = rect.left();
     for (const PlotSeries &item : lane.series) {
         const auto value = m_data.valueAt(item.id, time);
-        const QString text = value ? QStringLiteral("%1 = %2").arg(item.name).arg(*value, 0, 'g', 7)
+        // All digits of an integer, but not the rounding of a float.
+        const bool isInteger = value && std::abs(*value) < 1e15 && *value == std::trunc(*value);
+        const QString text = value ? QStringLiteral("%1 = %2").arg(
+                                         item.name, isInteger ? QString::number(*value, 'f', 0)
+                                                              : QString::number(*value, 'g', 7))
                                    : item.name;
         const int width = plotstyle::sampleSize(item.style).width() + 5
             + fontMetrics().horizontalAdvance(text) + 4;
