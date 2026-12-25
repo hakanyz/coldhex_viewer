@@ -74,6 +74,9 @@ QString coreName(quint32 cpuid)
     }
 }
 
+const QString SettingsName = QStringLiteral("settings");
+constexpr int SaveInterval = 3000; // milliseconds
+
 // Lets the mock probe change plain numbers, so that the live view has something
 // to show. Members of structs keep their value until the user changes them.
 std::vector<MockProbe::MovingValue> movingValues(const ElfSymbols &symbols)
@@ -119,6 +122,140 @@ MainWindow::MainWindow(QWidget *parent)
     m_rateTimer.start(1000);
 
     showState(PollingWorker::State::Disconnected);
+}
+
+void MainWindow::useSettings(const QString &folder)
+{
+    m_store.emplace(folder);
+    QJsonObject loaded;
+    if (m_store->load(SettingsName, loaded) == SettingsStore::Result::Damaged) {
+        warnAboutDamage(tr("The settings"));
+    }
+    const QJsonObject &settings = loaded; // reading must not add missing keys
+    const auto bytes = [&](const char *key) {
+        return QByteArray::fromBase64(settings[QLatin1String(key)].toString().toLatin1());
+    };
+    restoreGeometry(bytes("geometry"));
+    restoreState(bytes("layout"));
+    if (settings[QLatin1String("consoleFolded")].toBool()) {
+        m_console->setFolded(true);
+        m_console->setOpenHeight(settings[QLatin1String("consoleHeight")].toInt(130));
+    }
+    m_splitterState = bytes("splitter");
+    m_splitter->restoreState(m_splitterState);
+    m_plotWindowGeometry = bytes("plotGeometry");
+    m_plotPanel->setOwnWindow(settings[QLatin1String("plotWindow")].toBool());
+
+    const auto choose = [&](QComboBox *box, const char *key) {
+        const QJsonValue value = settings[QLatin1String(key)];
+        const int index = value.isDouble() ? box->findData(value.toInt()) : -1;
+        if (index >= 0) {
+            box->setCurrentIndex(index);
+        }
+    };
+    choose(m_speedBox, "speed");
+    choose(m_rateBox, "rate");
+    m_lastProbe = settings[QLatin1String("probe")].toString();
+    m_lastProgram = settings[QLatin1String("program")].toString();
+
+    connect(&m_saveTimer, &QTimer::timeout, this, &MainWindow::saveSettings);
+    m_saveTimer.start(SaveInterval);
+}
+
+void MainWindow::openLastElf()
+{
+    if (m_lastProgram.isEmpty()) {
+        return;
+    }
+    if (QFileInfo::exists(m_lastProgram)) {
+        openElf(m_lastProgram);
+    } else {
+        log(LogLevel::Warning, tr("The last program is not there any more: %1")
+                                   .arg(QDir::toNativeSeparators(m_lastProgram)));
+    }
+}
+
+void MainWindow::saveSettings()
+{
+    if (!m_store) {
+        return;
+    }
+    if (m_plotPanel->isWindow()) {
+        m_plotWindowGeometry = m_plotPanel->saveGeometry();
+    } else if (m_plotPanel->isVisible()) {
+        m_splitterState = m_splitter->saveState();
+    }
+    const auto text = [](const QByteArray &bytes) { return QString::fromLatin1(bytes.toBase64()); };
+    const QJsonObject settings{
+        {QStringLiteral("geometry"), text(saveGeometry())},
+        {QStringLiteral("layout"), text(saveState())},
+        {QStringLiteral("consoleFolded"), m_console->isFolded()},
+        {QStringLiteral("consoleHeight"), m_console->openHeight()},
+        {QStringLiteral("splitter"), text(m_splitterState)},
+        {QStringLiteral("plotGeometry"), text(m_plotWindowGeometry)},
+        {QStringLiteral("plotWindow"), m_plotPanel->isWindow()},
+        {QStringLiteral("speed"), m_speedBox->currentData().toInt()},
+        {QStringLiteral("rate"), m_rateBox->currentData().toInt()},
+        {QStringLiteral("probe"), m_lastProbe},
+        {QStringLiteral("program"), m_lastProgram},
+    };
+    const bool saved = m_store->save(SettingsName, settings);
+    saveProgram();
+    if (!saved && !m_saveFailed) {
+        m_saveFailed = true; // once is enough
+        log(LogLevel::Warning, tr("The settings cannot be saved."));
+    }
+}
+
+void MainWindow::saveProgram()
+{
+    if (!m_store || m_program.isEmpty()) {
+        return;
+    }
+    const QJsonObject content{
+        {QStringLiteral("program"), m_program},
+        {QStringLiteral("rows"), m_watchModel->saveRows()},
+        {QStringLiteral("expanded"), m_watchView->saveExpandedRows()},
+        {QStringLiteral("plot"), m_plotPanel->saveState()},
+    };
+    (void)m_store->save(SettingsStore::nameFor(m_program), content);
+}
+
+void MainWindow::restoreProgram()
+{
+    if (!m_store) {
+        return;
+    }
+    m_program = QFileInfo(m_loader.path()).absoluteFilePath();
+    m_lastProgram = m_program;
+    QJsonObject loaded;
+    switch (m_store->load(SettingsStore::nameFor(m_program), loaded)) {
+    case SettingsStore::Result::Ok:
+        break;
+    case SettingsStore::Result::Missing:
+        return;
+    case SettingsStore::Result::Damaged:
+        warnAboutDamage(tr("The watch list"));
+        return;
+    }
+    const QJsonObject &content = loaded;
+    const std::map<int, int> ids
+        = m_watchModel->restoreRows(content[QLatin1String("rows")].toArray());
+    m_watchView->restoreExpandedRows(content[QLatin1String("expanded")].toArray());
+    m_plotPanel->restoreState(content[QLatin1String("plot")].toObject(), ids);
+}
+
+void MainWindow::warnAboutDamage(const QString &what)
+{
+    log(LogLevel::Warning,
+        tr("%1 cannot be read and starts empty. The old file was kept, with the ending .damaged.")
+            .arg(what));
+}
+
+void MainWindow::closeEvent(QCloseEvent *event)
+{
+    saveSettings();
+    QMainWindow::closeEvent(event);
 }
 
 MainWindow::~MainWindow()
@@ -169,6 +306,7 @@ void MainWindow::createActions()
     m_plotAction->setEnabled(false);
 
     QToolBar *bar = addToolBar(tr("Toolbar"));
+    bar->setObjectName(QStringLiteral("toolbar")); // for saveState()
     bar->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
     bar->setIconSize({20, 20});
     bar->addActions({m_connectAction, m_disconnectAction});
@@ -242,6 +380,7 @@ void MainWindow::createSettingsDock()
     probeRow->addWidget(m_findButton);
 
     m_speedBox = new QComboBox;
+    m_speedBox->setObjectName(QStringLiteral("speed"));
     for (const int kilohertz : {100, 500, 1000, 2000, 4000, 8000, 10000}) {
         m_speedBox->addItem(kilohertz < 1000 ? tr("%1 kHz").arg(kilohertz)
                                              : tr("%1 MHz").arg(kilohertz / 1000),
@@ -250,6 +389,7 @@ void MainWindow::createSettingsDock()
     m_speedBox->setCurrentIndex(3);
     m_speedBox->setToolTip(tr("SWD clock. Choose a lower one for long wires."));
     m_rateBox = new QComboBox;
+    m_rateBox->setObjectName(QStringLiteral("rate"));
     for (const int rate : {5, 10, 20, 50, 100, 200, 500, 1000}) {
         m_rateBox->addItem(tr("%1 Hz").arg(rate), rate);
     }
@@ -439,11 +579,16 @@ void MainWindow::showSymbols(const std::shared_ptr<const ElfSymbols> &symbols, b
     const QFileInfo file(m_loader.path());
     const auto count = static_cast<int>(symbols->variables().size());
     if (!reloaded) {
+        saveProgram(); // the one before
+        m_program.clear();
         m_watchModel->clear();
     }
     m_symbols = symbols;
     m_symbolModel->setSymbols(symbols);
     m_watchModel->setSymbols(symbols);
+    if (!reloaded) {
+        restoreProgram();
+    }
     m_addAction->setEnabled(false);
 
     m_elfPath->setText(file.fileName());
@@ -503,7 +648,9 @@ void MainWindow::showElfError(ElfError error, const QString &detail)
 void MainWindow::setPlotWindow(bool ownWindow)
 {
     if (ownWindow) {
-        m_splitterState = m_splitter->saveState();
+        if (m_plotPanel->isVisible()) {
+            m_splitterState = m_splitter->saveState();
+        }
         m_plotPanel->setParent(this, Qt::Window);
         m_plotPanel->setWindowTitle(tr("Plot - %1").arg(QApplication::applicationName()));
         if (!m_plotPanel->restoreGeometry(m_plotWindowGeometry)) {
@@ -556,7 +703,8 @@ void MainWindow::showProbes(const std::vector<ProbeInfo> &probes)
             }
         }
         m_probeBox->addItem(tr("Mock probe (no hardware)"));
-        m_probeBox->setCurrentIndex(hadProbe ? std::max(m_probeBox->findText(previous), 0) : 0);
+        m_probeBox->setCurrentIndex(
+            std::max(m_probeBox->findText(hadProbe ? previous : m_lastProbe), 0));
     }
     updateControls();
 }
@@ -637,6 +785,7 @@ ProbeFactory MainWindow::probeFactory() const
 
 void MainWindow::connectProbe()
 {
+    m_lastProbe = m_probeBox->currentText();
     QMetaObject::invokeMethod(m_worker, [worker = m_worker, interval = samplingInterval(),
                                          factory = probeFactory(), program = expectedProgram()] {
         worker->setInterval(interval);

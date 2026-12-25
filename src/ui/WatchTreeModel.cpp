@@ -17,6 +17,23 @@ QString fromStd(const std::string &text)
 
 constexpr double Nan = std::numeric_limits<double>::quiet_NaN();
 
+// Names in the saved rows
+constexpr QLatin1String ExpressionKey("expression");
+constexpr QLatin1String NameKey("name");
+constexpr QLatin1String PathKey("path");
+constexpr QLatin1String FunctionKey("function");
+constexpr QLatin1String FileKey("file");
+constexpr QLatin1String StateKey("state");
+constexpr QLatin1String FormatKey("format");
+constexpr QLatin1String PlotKey("plot");
+constexpr QLatin1String ColorKey("color");
+constexpr QLatin1String ColorChosenKey("colorChosen");
+constexpr QLatin1String LineKey("line");
+constexpr QLatin1String MarkerKey("marker");
+constexpr QLatin1String ChildrenKey("children");
+constexpr QLatin1String RowKey("row");
+constexpr QLatin1String GroupKey("group");
+
 } // namespace
 
 struct WatchTreeModel::Calculation
@@ -45,6 +62,7 @@ struct WatchTreeModel::Item
     std::string function{};
     std::string file{};
     bool resolved = true;
+    QJsonObject missingState{}; // while it is not, see stateOf()
 
     // Set instead if the row was typed: what it shows, for example
     // "object.member". The name can be a different one.
@@ -79,52 +97,106 @@ WatchTreeModel::~WatchTreeModel() = default;
 void WatchTreeModel::setSymbols(std::shared_ptr<const ElfSymbols> symbols)
 {
     beginResetModel();
-    m_visible.clear();
-    m_highlighted.clear();
-
-    // The old rows are needed until the formats are copied, and reading them
-    // needs the old symbols.
-    std::vector<std::unique_ptr<Item>> oldRoots = std::move(m_roots);
-    m_roots.clear();
+    const QJsonArray rows = saveRows(); // needs the old symbols
     m_symbols = std::move(symbols);
-    for (std::unique_ptr<Item> &old : oldRoots) {
-        if (old->calculation) {
-            resolveCalculation(*old->calculation);
-            old->calculation->value.reset();
-            old->changedAt = -1;
-            m_roots.push_back(std::move(old));
-            continue;
-        }
-        if (!old->path.empty()) {
-            auto root = std::make_unique<Item>();
-            root->row = old->row;
-            root->node.name = old->node.name;
-            root->path = old->path;
-            resolvePath(*root);
-            copyState(*old, *root);
-            m_roots.push_back(std::move(root));
-            continue;
-        }
-        const Variable *match = nullptr;
-        for (const Variable &variable : m_symbols->variables()) {
-            if (variable.node.name == old->node.name && variable.function == old->function
-                && variable.file == old->file) {
-                match = &variable;
-                break;
-            }
-        }
-        auto root = std::make_unique<Item>();
-        root->row = old->row;
-        root->node.name = old->node.name;
-        root->function = old->function;
-        root->file = old->file;
-        resolve(*root, match);
-        copyState(*old, *root);
-        m_roots.push_back(std::move(root));
-    }
-    collectPlotted();
+    buildRows(rows);
     endResetModel();
     emit plotsChanged();
+}
+
+QJsonArray WatchTreeModel::saveRows() const
+{
+    QJsonArray rows;
+    for (const std::unique_ptr<Item> &root : m_roots) {
+        QJsonObject row;
+        if (root->calculation) {
+            row[ExpressionKey] = root->calculation->source;
+        } else {
+            row[NameKey] = fromStd(root->node.name);
+            if (!root->path.empty()) {
+                row[PathKey] = fromStd(root->path);
+            } else {
+                row[FunctionKey] = fromStd(root->function);
+                row[FileKey] = fromStd(root->file);
+            }
+        }
+        row[StateKey] = stateOf(*root);
+        rows.append(row);
+    }
+    return rows;
+}
+
+std::map<int, int> WatchTreeModel::restoreRows(const QJsonArray &rows)
+{
+    // New ids, because the saved ones may be in use.
+    std::map<int, int> ids;
+    const auto renumber = [&](const auto &self, QJsonObject state) -> QJsonObject {
+        if (state.contains(PlotKey)) {
+            const auto [entry, isNew] = ids.try_emplace(state[PlotKey].toInt(), m_nextPlotId);
+            m_nextPlotId += isNew;
+            state[PlotKey] = entry->second;
+        }
+        if (state.contains(ChildrenKey)) {
+            QJsonArray children;
+            for (const QJsonValue &child : state[ChildrenKey].toArray()) {
+                children.append(self(self, child.toObject()));
+            }
+            state[ChildrenKey] = children;
+        }
+        return state;
+    };
+    QJsonArray renumbered;
+    for (const QJsonValue &value : rows) {
+        QJsonObject row = value.toObject();
+        row[StateKey] = renumber(renumber, row[StateKey].toObject());
+        renumbered.append(row);
+    }
+    beginResetModel();
+    buildRows(renumbered);
+    endResetModel();
+    emit plotsChanged();
+    return ids;
+}
+
+void WatchTreeModel::buildRows(const QJsonArray &rows)
+{
+    m_visible.clear();
+    m_highlighted.clear();
+    m_roots.clear();
+    for (const QJsonValue &value : rows) {
+        const QJsonObject row = value.toObject();
+        auto root = std::make_unique<Item>();
+        if (row.contains(ExpressionKey)) {
+            auto calculation = std::make_unique<Calculation>();
+            if (!parseCalculation(row[ExpressionKey].toString(), *calculation).isEmpty()) {
+                continue; // only if the saved text was changed by hand
+            }
+            resolveCalculation(*calculation);
+            root->resolved = false;
+            root->node.name = calculation->expression.name();
+            root->calculation = std::move(calculation);
+        } else {
+            root->node.name = row[NameKey].toString().toStdString();
+            root->path = row[PathKey].toString().toStdString();
+            if (!root->path.empty()) {
+                resolvePath(*root);
+            } else {
+                root->function = row[FunctionKey].toString().toStdString();
+                root->file = row[FileKey].toString().toStdString();
+                const std::vector<Variable> &variables = m_symbols->variables();
+                const auto match = std::find_if(
+                    variables.begin(), variables.end(), [&](const Variable &variable) {
+                        return variable.node.name == root->node.name
+                            && variable.function == root->function && variable.file == root->file;
+                    });
+                resolve(*root, match != variables.end() ? &*match : nullptr);
+            }
+        }
+        applyState(*root, row[StateKey].toObject());
+        m_roots.push_back(std::move(root));
+    }
+    renumberRoots();
+    collectPlotted();
 }
 
 void WatchTreeModel::clear()
@@ -194,23 +266,96 @@ void WatchTreeModel::resolve(Item &root, const Variable *variable)
     }
 }
 
-void WatchTreeModel::copyState(const Item &from, Item &to) const
+NumberFormat WatchTreeModel::defaultFormat(const Item &item) const
 {
-    to.format = from.format;
-    to.plotId = from.plotId;
-    to.plotStyle = from.plotStyle;
-    to.plotColorChosen = from.plotColorChosen;
-    if (!from.hasChildren || !to.resolved) {
+    if (!item.calculation && !item.isGroup && typeOf(item).kind == TypeKind::Pointer) {
+        return NumberFormat::Hex;
+    }
+    return item.parent ? item.parent->format : NumberFormat::Dec;
+}
+
+QJsonObject WatchTreeModel::stateOf(const Item &item) const
+{
+    if (!item.resolved && !item.calculation && !item.parent) {
+        return item.missingState;
+    }
+    QJsonObject state;
+    if (item.format != defaultFormat(item)) {
+        state[FormatKey] = static_cast<int>(item.format);
+    }
+    if (item.plotId >= 0) {
+        state[PlotKey] = item.plotId;
+    }
+    if (item.plotId >= 0 || item.plotColorChosen) {
+        state[ColorKey] = item.plotStyle.color.name();
+        state[ColorChosenKey] = item.plotColorChosen;
+    }
+    if (item.plotStyle.line != PlotStyle::Line::Solid) {
+        state[LineKey] = static_cast<int>(item.plotStyle.line);
+    }
+    if (item.plotStyle.marker != PlotStyle::Marker::None) {
+        state[MarkerKey] = static_cast<int>(item.plotStyle.marker);
+    }
+    QJsonArray children;
+    for (const std::unique_ptr<Item> &child : item.children) {
+        QJsonObject childState = stateOf(*child);
+        if (!childState.isEmpty()) {
+            childState[NameKey] = fromStd(child->node.name);
+            childState[RowKey] = child->row;
+            if (child->isGroup) {
+                childState[GroupKey] = static_cast<qint64>(child->firstElement);
+            }
+            children.append(childState);
+        }
+    }
+    if (!children.isEmpty()) {
+        state[ChildrenKey] = children;
+    }
+    return state;
+}
+
+void WatchTreeModel::applyState(Item &item, const QJsonObject &state) const
+{
+    if (!item.resolved && !item.calculation) {
+        item.missingState = state; // for a later build that has it again
         return;
     }
-    createChildren(to);
-    for (const std::unique_ptr<Item> &child : from.children) {
-        for (const std::unique_ptr<Item> &match : to.children) {
-            if (match->node.name == child->node.name && match->isGroup == child->isGroup
-                && match->firstElement == child->firstElement) {
-                copyState(*child, *match);
-                break;
-            }
+    // The numbers may come from a file.
+    const auto number = [&](QLatin1String key, int highest) {
+        return std::clamp(state[key].toInt(), 0, highest);
+    };
+    if (state.contains(FormatKey)) {
+        item.format = static_cast<NumberFormat>(number(FormatKey, 2));
+    }
+    item.plotId = state[PlotKey].toInt(-1);
+    if (const QColor color(state[ColorKey].toString()); color.isValid()) {
+        item.plotStyle.color = color;
+        item.plotColorChosen = state[ColorChosenKey].toBool();
+    }
+    item.plotStyle.line = static_cast<PlotStyle::Line>(number(LineKey, 2));
+    item.plotStyle.marker = static_cast<PlotStyle::Marker>(number(MarkerKey, 3));
+
+    const QJsonArray children = state[ChildrenKey].toArray();
+    if (children.isEmpty()) {
+        return;
+    }
+    createChildren(item);
+    for (const QJsonValue &value : children) {
+        const QJsonObject childState = value.toObject();
+        const std::string name = childState[NameKey].toString().toStdString();
+        const auto matches = [&](const std::unique_ptr<Item> &child) {
+            return child->node.name == name && child->isGroup == childState.contains(GroupKey)
+                && (!child->isGroup
+                    || child->firstElement == childState[GroupKey].toInteger());
+        };
+        // Members without a name are told apart by their row.
+        const auto row = static_cast<std::size_t>(childState[RowKey].toInt());
+        if (row < item.children.size() && matches(item.children[row])) {
+            applyState(*item.children[row], childState);
+        } else if (const auto match
+                   = std::find_if(item.children.begin(), item.children.end(), matches);
+                   match != item.children.end()) {
+            applyState(**match, childState);
         }
     }
 }

@@ -11,6 +11,7 @@ and in graphs.
 - Changes values while the program runs, and confirms each change
 - Calculated rows, such as `error = g_motor.target - g_motor.speed`
 - Live graphs, with export to CSV
+- Remembers the watch list and graphs of each program
 - Warns when the program in the target is not the loaded file
 - Connects again by itself after a lost connection
 - A mock probe to try the program without hardware

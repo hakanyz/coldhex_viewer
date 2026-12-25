@@ -2,6 +2,7 @@
 #define COLDHEX_UI_MAINWINDOW_H
 
 #include "ui/ConsoleDock.h"
+#include "ui/SettingsStore.h"
 #include "worker/ElfLoader.h"
 #include "worker/PollingWorker.h"
 
@@ -30,7 +31,15 @@ public:
 
     void openElf(const QString &path);
 
+    // Without this nothing is remembered. Call it before the window is shown;
+    // from then on, changes are saved in the folder by themselves.
+    void useSettings(const QString &folder);
+    void openLastElf();
+
     QMenu *createPopupMenu() override;
+
+protected:
+    void closeEvent(QCloseEvent *event) override;
 
 private:
     using LogLevel = ConsoleDock::Level;
@@ -67,6 +76,18 @@ private:
 
     void log(LogLevel level, const QString &text);
     void setPlotWindow(bool ownWindow);
+
+    void saveSettings();
+    void saveProgram(); // the watch list and plot of the current program
+    void restoreProgram();
+    void warnAboutDamage(const QString &what);
+
+    std::optional<SettingsStore> m_store;
+    QTimer m_saveTimer;
+    bool m_saveFailed = false;
+    QString m_program;   // its watch list is shown; empty until it is restored
+    QString m_lastProgram;
+    QString m_lastProbe; // the last one that was connected
 
     ElfLoader m_loader;
     std::shared_ptr<const ElfSymbols> m_symbols;
