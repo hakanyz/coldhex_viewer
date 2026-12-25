@@ -23,7 +23,7 @@ install(FILES packaging/chips/README.txt DESTINATION ${chip_dir})
 # The registers of all chips, if tools/build_chip_database.py was run. They
 # belong to the vendors, so a package with them is for personal use only; the
 # published ones are made without this file.
-set(chip_database "${CMAKE_CURRENT_SOURCE_DIR}/data/chips.db")
+set(chip_database "${CMAKE_CURRENT_SOURCE_DIR}/docs/chips/chips.db")
 set(package_suffix "")
 if(EXISTS "${chip_database}")
     set(package_suffix "-with-chips")

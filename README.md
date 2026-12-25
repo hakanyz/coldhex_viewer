@@ -91,7 +91,7 @@ program on Windows and `/usr/share/coldhex-viewer/chips` on Linux:
   for yourself, it needs the internet and about an hour:
 
   ```sh
-  python tools/build_chip_database.py data/chips.db
+  python tools/build_chip_database.py docs/chips/chips.db
   ```
 
   Programs and packages built after that contain it.
