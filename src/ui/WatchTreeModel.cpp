@@ -9,6 +9,7 @@ namespace {
 
 constexpr std::uint32_t GroupSize = 100;
 constexpr qint64 HighlightTime = 700; // milliseconds
+constexpr std::uint32_t MaxTextSize = 128; // more would not fit into the cell
 
 QString fromStd(const std::string &text)
 {
@@ -539,13 +540,14 @@ QString WatchTreeModel::expressionName(const QModelIndex &index) const
 
 bool WatchTreeModel::hasReadableValue(const Item &item) const
 {
-    return item.calculation ? item.calculation->problem.isEmpty() : isLeaf(item);
+    return item.calculation ? item.calculation->problem.isEmpty()
+                            : isLeaf(item) || isText(item);
 }
 
 void WatchTreeModel::appendRanges(const Item &item, std::vector<MemoryRange> &ranges) const
 {
     if (!item.calculation) {
-        ranges.push_back({item.node.address, valueSize(typeOf(item), item.node)});
+        ranges.push_back({item.node.address, readSize(item)});
         return;
     }
     for (const VariableNode &input : item.calculation->inputs) {
@@ -657,7 +659,7 @@ void WatchTreeModel::applySnapshot(const std::vector<MemoryBlock> &blocks)
             updateCalculation(*item, blocks, now);
             continue;
         }
-        const std::uint32_t size = valueSize(typeOf(*item), item->node);
+        const std::uint32_t size = readSize(*item);
         std::uint32_t offset = 0;
         const MemoryBlock *block = findBlock(blocks, {item->node.address, size}, offset);
         if (!block) {
@@ -896,6 +898,22 @@ bool WatchTreeModel::isLeaf(const Item &item) const
     return item.resolved && !item.isGroup && isReadable(typeOf(item));
 }
 
+bool WatchTreeModel::isText(const Item &item) const
+{
+    if (!item.resolved || item.isGroup || item.calculation) {
+        return false;
+    }
+    const TypeInfo &type = typeOf(item);
+    return type.kind == TypeKind::Array && type.elementCount > 0
+        && m_symbols->type(type.elementType).isCharacter;
+}
+
+std::uint32_t WatchTreeModel::readSize(const Item &item) const
+{
+    return isText(item) ? std::min(typeOf(item).elementCount, MaxTextSize)
+                        : valueSize(typeOf(item), item.node);
+}
+
 int WatchTreeModel::childCount(const Item &item) const
 {
     if (!item.resolved) {
@@ -1030,6 +1048,12 @@ QString WatchTreeModel::valueText(const Item &item) const
         return tr("<not in this build>");
     }
     const TypeInfo &type = typeOf(item);
+    if (isText(item) && item.failed) {
+        return tr("<cannot read>");
+    }
+    if (isText(item) && !item.bytes.empty()) {
+        return fromStd(formatText(item.bytes, type.elementCount > MaxTextSize));
+    }
     if (type.kind == TypeKind::Array) {
         return item.isGroup ? QString() : QStringLiteral("[%1]").arg(type.elementCount);
     }
@@ -1074,7 +1098,7 @@ QVariant WatchTreeModel::data(const QModelIndex &index, int role) const
     }
     const Item &item = *itemAt(index);
     const bool hasValue = item.calculation ? item.calculation->value.has_value()
-                                           : isLeaf(item) && !item.bytes.empty();
+                                           : hasReadableValue(item) && !item.bytes.empty();
 
     switch (role) {
     case Qt::DisplayRole:
@@ -1125,10 +1149,12 @@ QVariant WatchTreeModel::data(const QModelIndex &index, int role) const
             return item.calculation->source;
         }
         if (index.column() == ValueColumn && hasValue) {
-            // "NAME (3)" is shown for an enum; the name alone can be typed.
-            QString text = valueText(item);
-            const auto bracket = text.indexOf(QLatin1String(" ("));
-            return bracket < 0 ? text : text.left(bracket);
+            // "NAME (3)" is shown for an enum and "65 'A'" for a character; the
+            // first part alone can be typed.
+            const QString text = valueText(item);
+            const auto rest = text.indexOf(
+                typeOf(item).isCharacter ? QLatin1String(" '") : QLatin1String(" ("));
+            return rest < 0 ? text : text.left(rest);
         }
         return {};
     case Qt::CheckStateRole:
@@ -1169,7 +1195,7 @@ QVariant WatchTreeModel::data(const QModelIndex &index, int role) const
             return index.column() == ValueColumn ? tr("Calculated, cannot be changed")
                                                  : item.calculation->source;
         }
-        if (index.column() == ValueColumn && isLeaf(item) && !item.writable) {
+        if (index.column() == ValueColumn && hasReadableValue(item) && !item.writable) {
             return tr("In Flash, read-only");
         }
         return item.parent ? QVariant() : QVariant(fromStd(item.path.empty() ? item.file : item.path));

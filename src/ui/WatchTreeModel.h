@@ -119,6 +119,9 @@ private:
     void createChildren(Item &item) const;
     const TypeInfo &typeOf(const Item &item) const;
     bool isLeaf(const Item &item) const;
+    // An array of characters. It shows its text, and has a row for each of them.
+    bool isText(const Item &item) const;
+    std::uint32_t readSize(const Item &item) const;
     QString valueText(const Item &item) const;
     // Appends to m_roots, in front of the add row.
     QModelIndex appendRoot(std::unique_ptr<Item> root);

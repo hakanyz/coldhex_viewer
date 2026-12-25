@@ -117,6 +117,79 @@ std::optional<std::uint64_t> parseInteger(std::string_view text, std::uint32_t b
     return negative ? (~value + 1) & lowBits(bits) : value;
 }
 
+// The number of bytes of the UTF-8 character at the start, 0 if there is none.
+std::size_t utf8Length(std::span<const std::uint8_t> bytes)
+{
+    const std::uint8_t first = bytes[0];
+    const std::size_t length = first < 0x80 ? 1
+        : first >= 0xC2 && first < 0xE0     ? 2
+        : first >= 0xE0 && first < 0xF0     ? 3
+        : first >= 0xF0 && first < 0xF5     ? 4
+                                            : 0;
+    if (length == 0 || bytes.size() < length) {
+        return 0;
+    }
+    for (std::size_t i = 1; i < length; ++i) {
+        if ((bytes[i] & 0xC0) != 0x80) {
+            return 0;
+        }
+    }
+    // Too long forms, surrogates, and numbers above 0x10FFFF
+    const std::uint8_t second = length > 1 ? bytes[1] : 0;
+    const bool isWrong = (first == 0xE0 && second < 0xA0) || (first == 0xED && second >= 0xA0)
+        || (first == 0xF0 && second < 0x90) || (first == 0xF4 && second >= 0x90);
+    return isWrong ? 0 : length;
+}
+
+struct Escape
+{
+    char letter;
+    std::uint8_t value;
+};
+constexpr Escape Escapes[] = {{'0', 0}, {'n', '\n'}, {'r', '\r'}, {'t', '\t'}, {'\\', '\\'}};
+
+// One byte as it is written in C between these quotes.
+std::string escaped(std::uint8_t byte, char quote)
+{
+    for (const Escape &escape : Escapes) {
+        if (escape.value == byte) {
+            return {'\\', escape.letter};
+        }
+    }
+    if (byte == static_cast<std::uint8_t>(quote)) {
+        return {'\\', quote};
+    }
+    if (byte >= 0x20 && byte < 0x7F) {
+        return {static_cast<char>(byte)};
+    }
+    return {'\\', 'x', "0123456789ABCDEF"[byte >> 4], "0123456789ABCDEF"[byte & 0xF]};
+}
+
+std::optional<std::uint64_t> parseCharacter(std::string_view text)
+{
+    if (text.size() == 1 && (text[0] < '0' || text[0] > '9')) {
+        return static_cast<std::uint8_t>(text[0]);
+    }
+    if (text.size() < 3 || text.front() != '\'' || text.back() != '\'') {
+        return std::nullopt;
+    }
+    text = text.substr(1, text.size() - 2);
+    if (text.size() == 1) {
+        return static_cast<std::uint8_t>(text[0]);
+    }
+    if (text.size() == 2 && text[0] == '\\') {
+        if (text[1] == '\'') {
+            return '\'';
+        }
+        for (const Escape &escape : Escapes) {
+            if (escape.letter == text[1]) {
+                return escape.value;
+            }
+        }
+    }
+    return std::nullopt;
+}
+
 std::string_view trimmed(std::string_view text)
 {
     const std::size_t first = text.find_first_not_of(" \t");
@@ -180,7 +253,31 @@ std::string formatValue(const TypeInfo &type, const VariableNode &node,
             }
         }
     }
+    if (type.isCharacter && node.bitSize == 0) {
+        return number + " '" + escaped(static_cast<std::uint8_t>(raw), '\'') + '\'';
+    }
     return number;
+}
+
+std::string formatText(std::span<const std::uint8_t> bytes, bool isCut)
+{
+    std::string result = "\"";
+    while (!bytes.empty() && bytes[0] != 0) {
+        std::size_t length = utf8Length(bytes);
+        if (length == 0 && isCut && bytes.size() < 4 && bytes[0] >= 0xC2) {
+            bytes = {}; // the rest of this character was cut off
+            break;
+        }
+        if (length > 1) {
+            result.append(bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(length));
+        } else {
+            result += escaped(bytes[0], '"');
+            length = 1;
+        }
+        bytes = bytes.subspan(length);
+    }
+    result += '"';
+    return bytes.empty() && isCut ? result + "..." : result;
 }
 
 bool isNumeric(const TypeInfo &type)
@@ -225,6 +322,9 @@ std::optional<ValueWrite> parseValue(const TypeInfo &type, const VariableNode &n
                     value = static_cast<std::uint64_t>(enumerator.value) & lowBits(bits);
                 }
             }
+        }
+        if (type.isCharacter && node.bitSize == 0) {
+            value = parseCharacter(text);
         }
         if (!value) {
             value = parseInteger(text, type.kind == TypeKind::Bool ? 1 : bits, isSigned(type));

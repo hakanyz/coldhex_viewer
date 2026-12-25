@@ -43,6 +43,7 @@ struct TypeInfo
     TypeKind kind = TypeKind::Unknown;
     std::string name{};
     std::uint32_t size = 0;
+    bool isCharacter = false; // "char", but not uint8_t or int8_t
     std::vector<Member> members{};         // Struct and Union
     std::vector<Enumerator> enumerators{}; // Enum
     TypeId elementType = 0;                // Array

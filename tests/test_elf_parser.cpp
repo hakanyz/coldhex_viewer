@@ -35,6 +35,7 @@ class TestElfParser : public QObject
     Q_OBJECT
 
 private slots:
+    void tellsCharactersFromBytes();
     // Every test of sample.c runs on the output of a current and of an old
     // compiler, because they describe the same program differently.
     void baseTypes_data();
@@ -419,6 +420,23 @@ void TestElfParser::acceptsUnicodePathAndReleasesFile()
     QVERIFY(ElfSymbolParser::parse(toPath(path)).symbols);
     // Windows refuses to delete a file that is still open.
     QVERIFY(QFile::remove(path));
+}
+
+void TestElfParser::tellsCharactersFromBytes()
+{
+    const auto symbols = ElfSymbolParser::parse(COLDHEX_FIXTURE_DIR "/sample_text.elf").symbols;
+    QVERIFY(symbols);
+    const auto isCharacter = [&](const char *path) {
+        const auto node = symbols->findPath(path);
+        return node && symbols->type(node->type).isCharacter;
+    };
+    QVERIFY(isCharacter("g_letter"));
+    QVERIFY(isCharacter("g_text[0]"));
+    QVERIFY(isCharacter("g_version[0]"));
+    QVERIFY(isCharacter("g_device.name[1]"));
+    QVERIFY(!isCharacter("g_text"));
+    QVERIFY(!isCharacter("g_bytes[0]"));
+    QVERIFY(!isCharacter("g_signed[0]"));
 }
 
 QTEST_GUILESS_MAIN(TestElfParser)

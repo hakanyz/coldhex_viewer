@@ -541,6 +541,8 @@ TypeInfo DwarfReader::readType(Dwarf_Die die, int depth)
 TypeInfo DwarfReader::readBaseType(Dwarf_Die die) const
 {
     TypeInfo info{.name = text(die, DW_AT_name), .size = byteSize(die)};
+    // The encoding is the same for uint8_t, which is "unsigned char".
+    info.isCharacter = info.name == "char" && info.size == 1;
     switch (number(die, DW_AT_encoding).value_or(0)) {
     case DW_ATE_boolean:
         info.kind = TypeKind::Bool;

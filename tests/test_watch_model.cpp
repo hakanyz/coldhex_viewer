@@ -21,6 +21,7 @@ class TestWatchModel : public QObject
     Q_OBJECT
 
 private slots:
+    void showsTexts();
     void initTestCase();
 
     void showsStructAsTree();
@@ -394,6 +395,73 @@ void TestWatchModel::foldedConsoleShowsUnreadProblems()
     // Counting starts again.
     dock.log(Level::Warning, "new");
     QCOMPARE(shown(), "Console Output: new");
+}
+
+void TestWatchModel::showsTexts()
+{
+    const auto symbols = ElfSymbolParser::parse(COLDHEX_FIXTURE_DIR "/sample_text.elf").symbols;
+    QVERIFY(symbols);
+    MockProbe probe(symbols->memoryRegions());
+    QCOMPARE(probe.connect(), ProbeStatus::Ok);
+    WatchTreeModel model;
+    model.setSymbols(symbols);
+    model.setLive(true);
+    QModelIndexList rows;
+    for (const char *name : {"g_text", "g_long", "g_names", "g_device", "g_version", "g_bytes",
+                             "g_signed", "g_letter"}) {
+        rows.append(model.addVariable(*symbols->findVariable(name)));
+    }
+    rows.append(model.index(0, 0, rows[2])); // g_names[0]
+    rows.append(model.index(0, 0, rows[3])); // g_device.name
+    const auto update = [&] {
+        std::vector<MemoryBlock> blocks;
+        for (const MemoryRange &range : planReads(model.setVisibleRows(rows))) {
+            std::vector<std::uint32_t> words(range.size / 4);
+            QCOMPARE(probe.readMem32(range.address, words), ProbeStatus::Ok);
+            const auto *bytes = reinterpret_cast<const std::uint8_t *>(words.data());
+            blocks.push_back({range.address, ProbeStatus::Ok, {bytes, bytes + range.size}});
+        }
+        model.applySnapshot(blocks);
+    };
+    const auto value = [&](int row) {
+        return rows[row].siblingAtColumn(WatchTreeModel::ValueColumn).data().toString();
+    };
+    QCOMPARE(value(0), "[16]"); // nothing was read yet
+    update();
+    QCOMPARE(value(0), "\"ready\"");
+    QCOMPARE(value(1), "\"long\"");
+    QCOMPARE(value(2), "[2]"); // two texts
+    QCOMPARE(value(3), "{...}");
+    QCOMPARE(value(4), "\"v1.0\"");
+    QCOMPARE(value(5), "[4]"); // numbers, although they could be letters
+    QCOMPARE(value(6), "[4]");
+    QCOMPARE(value(7), "65 'A'");
+    QCOMPARE(value(8), "\"one\"");
+    QCOMPARE(value(9), "\"probe\"");
+    QVERIFY(!model.isPlottable(rows[0]));
+    QVERIFY(model.isPlottable(rows[7]));
+
+    // The whole text is not edited, but a single character is.
+    const auto cell = [&](int row) { return rows[row].siblingAtColumn(WatchTreeModel::ValueColumn); };
+    QVERIFY(!(model.flags(cell(0)) & Qt::ItemIsEditable));
+    QCOMPARE(cell(7).data(Qt::EditRole).toString(), "65");
+    QSignalSpy writes(&model, &WatchTreeModel::writeRequested);
+    QVERIFY(model.setData(cell(7), "Z", Qt::EditRole));
+    QCOMPARE(writes.size(), 1);
+    QCOMPARE(writes[0].at(1).toString(), "g_letter: 65 'A' -> 90 'Z'");
+
+    const std::uint32_t address = symbols->findVariable("g_text")->node.address;
+    QCOMPARE(probe.writeMem8(address + 5, '!'), ProbeStatus::Ok);
+    const std::uint32_t longAddress = symbols->findVariable("g_long")->node.address;
+    for (std::uint32_t i = 0; i < 300; ++i) {
+        QCOMPARE(probe.writeMem8(longAddress + i, 'x'), ProbeStatus::Ok);
+    }
+    update();
+    QCOMPARE(value(0), "\"ready!\"");
+    QCOMPARE(value(1), '"' + QString(128, 'x') + "\"...");
+    QVERIFY(cell(0).data(Qt::BackgroundRole).isValid()); // it changed
+
+    model.applySnapshot({{address & ~3u, ProbeStatus::BusFault, {}}});
 }
 
 QTEST_MAIN(TestWatchModel)
