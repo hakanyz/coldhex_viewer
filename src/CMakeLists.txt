@@ -25,6 +25,8 @@ add_library(coldhex_core STATIC
     core/MockProbe.h
     core/PlatformFile.cpp
     core/PlatformFile.h
+    core/PlatformTime.cpp
+    core/PlatformTime.h
     core/ProbeList.cpp
     core/ProbeList.h
     core/Types.h
@@ -53,8 +55,12 @@ add_library(coldhex_ui STATIC
     ui/PlotData.h
     ui/PlotPanel.cpp
     ui/PlotPanel.h
+    ui/PlotStyle.cpp
+    ui/PlotStyle.h
     ui/PlotView.cpp
     ui/PlotView.h
+    ui/SettingsStore.cpp
+    ui/SettingsStore.h
     ui/SymbolListModel.cpp
     ui/SymbolListModel.h
     ui/Theme.cpp

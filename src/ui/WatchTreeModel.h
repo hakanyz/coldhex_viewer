@@ -6,11 +6,15 @@
 #include "core/ValueFormat.h"
 
 #include "ui/PlotData.h"
+#include "ui/PlotStyle.h"
 
 #include <QAbstractItemModel>
 #include <QElapsedTimer>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QTimer>
 
+#include <map>
 #include <memory>
 
 // The watched variables with their members and latest values.
@@ -34,6 +38,12 @@ public:
     void clear();
     std::shared_ptr<const ElfSymbols> symbols() const { return m_symbols; }
 
+    // The rows with their formats and plots, but without values. The plot ids are
+    // new after restoring; the result tells the new one for each saved one. A
+    // file must be open.
+    QJsonArray saveRows() const;
+    std::map<int, int> restoreRows(const QJsonArray &rows);
+
     // Returns the row of the variable, also if it was already there.
     QModelIndex addVariable(const Variable &variable);
     // Adds a calculated row, or an ordinary one if the text is just a variable
@@ -56,6 +66,8 @@ public:
     // Tells which rows are on screen; returns the memory needed to update them
     // and the plotted rows.
     std::vector<MemoryRange> setVisibleRows(const QModelIndexList &rows);
+    // The memory for the plotted rows only.
+    std::vector<MemoryRange> plottedRanges() const;
     int visibleValueCount() const { return static_cast<int>(m_visible.size()); }
     void applySnapshot(const std::vector<MemoryBlock> &blocks);
 
@@ -64,6 +76,10 @@ public:
     std::vector<PlotSample> plotSamples(const std::vector<MemoryBlock> &blocks) const;
     bool isPlottable(const QModelIndex &index) const;
     void setPlotted(const QModelIndex &index, bool plotted);
+    // The style is kept when a row is not plotted for a while. Until a color is
+    // chosen, each plotted row gets a free one.
+    std::optional<PlotStyle> plotStyle(const QModelIndex &index) const; // of a plotted row
+    void setPlotStyle(const QModelIndex &index, const PlotStyle &style);
 
     // While not live, values are shown as outdated and cannot be edited.
     void setLive(bool live);
@@ -124,7 +140,12 @@ private:
                                      const Item &item) const;
     void updateCalculation(Item &item, const std::vector<MemoryBlock> &blocks, qint64 now);
     void highlight(Item &item, qint64 now);
-    void copyState(const Item &from, Item &to) const;
+    // What the user changed in this row and below, compared to a new row.
+    QJsonObject stateOf(const Item &item) const;
+    void applyState(Item &item, const QJsonObject &state) const;
+    NumberFormat defaultFormat(const Item &item) const;
+    // Replaces all rows by saved ones, for the current symbols.
+    void buildRows(const QJsonArray &rows);
     void collectPlotted();
     void collectPlotted(Item &item);
     QString plotName(const Item &item) const;

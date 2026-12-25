@@ -27,8 +27,13 @@ private slots:
     void rejectedWriteIsReported();
     void waitIsRetried();
     void busyTargetDoesNotBlockForever();
+    void repeatsDamagedReads_data();
+    void repeatsDamagedReads();
+    void givesUpOnABrokenLine();
+    void neverRepeatsWrites();
     void reconnectsAfterPowerLoss();
     void workerRecoversFromUnplugging();
+    void workerReportsDamagedReads();
 
 private:
     std::unique_ptr<CmsisDapProbe> makeProbe()
@@ -244,13 +249,78 @@ void TestCmsisDap::busyTargetDoesNotBlockForever()
     QCOMPARE(probe->readMem32(Ram, word), ProbeStatus::Ok);
 }
 
+void TestCmsisDap::repeatsDamagedReads_data()
+{
+    QTest::addColumn<int>("skip");
+    for (int i = 0; i < 40; ++i) {
+        QTest::addRow("access %d", i) << i;
+    }
+}
+
+void TestCmsisDap::repeatsDamagedReads()
+{
+    QFETCH(int, skip);
+    const auto probe = makeProbe();
+    QCOMPARE(probe->connect(), ProbeStatus::Ok);
+    m_settings.skipAccesses = skip;
+    m_settings.disturbed = 1;
+    // Several packets with several blocks, one of them bad.
+    std::array<std::uint32_t, 30> words{};
+    std::array<std::uint32_t, 1> single{};
+    std::array<std::uint32_t, 1> bad{};
+    std::vector<BlockRead> blocks{{.address = Ram, .words = words},
+                                  {.address = 0x60000000, .words = bad},
+                                  {.address = Ram + 0x400, .words = single}};
+    QCOMPARE(probe->readBlocks(blocks), ProbeStatus::Ok);
+    QCOMPARE(m_settings.disturbed, 0);
+    QCOMPARE(probe->repeatedReads(), 1u);
+    for (std::size_t i = 0; i < words.size(); ++i) {
+        QCOMPARE(words[i], Ram + std::uint32_t(i * 4));
+    }
+    QCOMPARE(blocks[1].status, ProbeStatus::BusFault);
+    QCOMPARE(blocks[2].status, ProbeStatus::Ok);
+    QCOMPARE(single[0], Ram + 0x400);
+    QCOMPARE(m_settings.writes, 0);
+}
+
+void TestCmsisDap::givesUpOnABrokenLine()
+{
+    const auto probe = makeProbe();
+    QCOMPARE(probe->connect(), ProbeStatus::Ok);
+    std::array<std::uint32_t, 1> word{};
+    m_settings.disturbed = 1000;
+    QCOMPARE(probe->readMem32(Ram, word), ProbeStatus::LinkLost);
+    QVERIFY(!probe->isConnected());
+    QVERIFY(m_settings.disturbed > 990); // without trying for long
+
+    m_settings.disturbed = 0;
+    QCOMPARE(probe->connect(), ProbeStatus::Ok);
+    m_settings.targetPowered = false;
+    QCOMPARE(probe->readMem32(Ram, word), ProbeStatus::LinkLost);
+    m_settings.targetPowered = true;
+    QCOMPARE(probe->connect(), ProbeStatus::Ok);
+    m_settings.pluggedIn = false;
+    QCOMPARE(probe->readMem32(Ram, word), ProbeStatus::ProbeLost);
+}
+
+void TestCmsisDap::neverRepeatsWrites()
+{
+    const auto probe = makeProbe();
+    QCOMPARE(probe->connect(), ProbeStatus::Ok);
+    m_settings.disturbed = 1;
+    QCOMPARE(probe->writeMem32(Ram, 1), ProbeStatus::LinkLost);
+    QCOMPARE(m_settings.writes, 0);
+    QCOMPARE(probe->repeatedReads(), 0u);
+}
+
 void TestCmsisDap::reconnectsAfterPowerLoss()
 {
     const auto probe = makeProbe();
     QCOMPARE(probe->connect(), ProbeStatus::Ok);
     FakeDap::powerCycle(*m_dap);
     std::array<std::uint32_t, 1> word{};
-    QCOMPARE(probe->readMem32(Ram, word), ProbeStatus::LinkLost);
+    QCOMPARE(probe->readMem32(Ram, word), ProbeStatus::TargetReset);
+    QCOMPARE(probe->repeatedReads(), 0u);
     QVERIFY(!probe->isConnected());
     QCOMPARE(probe->connect(), ProbeStatus::Ok);
     QCOMPARE(probe->readMem32(Ram, word), ProbeStatus::Ok);
@@ -261,7 +331,7 @@ void TestCmsisDap::workerRecoversFromUnplugging()
     PollingWorker worker;
     QSignalSpy states(&worker, &PollingWorker::stateChanged);
     QSignalSpy targets(&worker, &PollingWorker::targetFound);
-    QSignalSpy snapshots(&worker, &PollingWorker::snapshotReady);
+    QSignalSpy snapshots(&worker, &PollingWorker::samplesReady);
     worker.setInterval(5);
     worker.setRanges({{Ram + 0x10, 4}, {Ram + 0x200, 1}});
     worker.start([this] { return makeProbe(); });
@@ -270,7 +340,7 @@ void TestCmsisDap::workerRecoversFromUnplugging()
     QCOMPARE(targets[0].at(0).toUInt(), 0x2BA01477u);
     QCOMPARE(targets[0].at(1).toUInt(), cortexm::cpuid::CortexM4);
     QTRY_VERIFY(!snapshots.isEmpty());
-    const auto snapshot = snapshots.last().at(0).value<Snapshot>();
+    const auto snapshot = snapshots.last().at(0).value<std::vector<Sample>>().back().blocks;
     QCOMPARE(snapshot.size(), 2u);
     QCOMPARE(snapshot[1].bytes, (std::vector<std::uint8_t>{0x00, 0x02, 0x00, 0x20}));
 
@@ -280,6 +350,36 @@ void TestCmsisDap::workerRecoversFromUnplugging()
     m_settings.pluggedIn = true;
     snapshots.clear();
     QTRY_VERIFY(!snapshots.isEmpty());
+}
+
+void TestCmsisDap::workerReportsDamagedReads()
+{
+    PollingWorker worker;
+    QSignalSpy states(&worker, &PollingWorker::stateChanged);
+    QSignalSpy repeats(&worker, &PollingWorker::readsRepeated);
+    QSignalSpy losses(&worker, &PollingWorker::linkLost);
+    worker.setInterval(5);
+    worker.setRanges({{Ram, 4}});
+    worker.start([this] { return makeProbe(); });
+    QCOMPARE(repeats.size(), 0);
+
+    // The connection stays, and one message is enough for a while.
+    m_settings.disturbed = 1;
+    QTRY_COMPARE(repeats.size(), 1);
+    QCOMPARE(repeats[0].at(0).toInt(), 1);
+    m_settings.disturbed = 1;
+    QTRY_COMPARE(m_settings.disturbed, 0);
+    QTest::qWait(50);
+    QCOMPARE(repeats.size(), 1);
+    QCOMPARE(states.size(), 1);
+
+    FakeDap::powerCycle(*m_dap);
+    QTRY_COMPARE(losses.size(), 1);
+    QCOMPARE(losses[0].at(0).value<ProbeStatus>(), ProbeStatus::TargetReset);
+    QTRY_COMPARE(states.size(), 3); // reconnecting, connected
+    m_settings.pluggedIn = false;
+    QTRY_COMPARE(losses.size(), 2);
+    QCOMPARE(losses[1].at(0).value<ProbeStatus>(), ProbeStatus::ProbeLost);
 }
 
 QTEST_GUILESS_MAIN(TestCmsisDap)

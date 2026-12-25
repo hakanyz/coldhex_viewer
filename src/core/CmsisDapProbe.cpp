@@ -93,7 +93,7 @@ bool CmsisDapProbe::resetLine()
 ProbeStatus CmsisDapProbe::openTarget()
 {
     if (!resetLine()) {
-        return ProbeStatus::LinkLost;
+        return ProbeStatus::ProbeLost;
     }
     // The first access after a line reset must be a read of IDCODE.
     DapLink::Packet packet = m_link.newPacket();
@@ -102,7 +102,7 @@ ProbeStatus CmsisDapProbe::openTarget()
     case Ack::Ok:
         break;
     case Ack::LinkLost:
-        return ProbeStatus::LinkLost;
+        return ProbeStatus::ProbeLost;
     default:
         return ProbeStatus::NoTarget;
     }
@@ -114,7 +114,7 @@ ProbeStatus CmsisDapProbe::powerUp()
 {
     // An earlier session may have left errors behind.
     if (!m_link.writeAbort(AbortClearErrors)) {
-        return ProbeStatus::LinkLost;
+        return ProbeStatus::ProbeLost;
     }
     DapLink::Packet request = m_link.newPacket();
     request.add({WriteDp | DpSelect, 0});
@@ -144,30 +144,92 @@ ProbeStatus CmsisDapProbe::powerUp()
 
 ProbeStatus CmsisDapProbe::finish(Ack ack)
 {
+    ProbeStatus status = ProbeStatus::Ok;
     switch (ack) {
     case Ack::Ok:
-        return ProbeStatus::Ok;
+        return status;
     case Ack::Wait:
     case Ack::Fault: {
         const std::uint32_t flags
             = ack == Ack::Wait ? AbortTransfer | AbortClearErrors : AbortClearErrors;
-        DapLink::Packet check = m_link.newPacket();
-        check.add({ReadDp | DpCtrlStat});
-        // The interrupted packet may have changed CSW.
-        check.add({WriteAp | ApCsw, CswWord});
-        // Without debug power every access fails: the target was switched off.
-        if (m_link.writeAbort(flags) && m_link.transfer(check, m_values) == Ack::Ok
-            && (m_values.at(0) & PowerUpAck) == PowerUpAck) {
+        status = m_link.writeAbort(flags) ? checkPort() : ProbeStatus::ProbeLost;
+        if (status == ProbeStatus::LinkLost) {
+            status = recover(); // this answer was damaged
+        }
+        if (status == ProbeStatus::Ok) {
             return ProbeStatus::BusFault;
         }
         break;
     }
     case Ack::NoAnswer:
+        status = ProbeStatus::LinkLost;
+        break;
     case Ack::LinkLost:
+        status = ProbeStatus::ProbeLost;
         break;
     }
     m_connected = false;
-    return ProbeStatus::LinkLost;
+    return status;
+}
+
+ProbeStatus CmsisDapProbe::checkPort()
+{
+    const auto statusOf = [](Ack ack) {
+        return ack == Ack::LinkLost ? ProbeStatus::ProbeLost : ProbeStatus::LinkLost;
+    };
+    DapLink::Packet check = m_link.newPacket();
+    check.add({ReadDp | DpCtrlStat});
+    if (const Ack ack = m_link.transfer(check, m_values); ack != Ack::Ok) {
+        return statusOf(ack);
+    }
+    // Without debug power every access fails: the target was switched off.
+    if ((m_values.at(0) & PowerUpAck) != PowerUpAck) {
+        return ProbeStatus::TargetReset;
+    }
+    // The interrupted packet may have changed CSW.
+    DapLink::Packet setup = m_link.newPacket();
+    setup.add({WriteDp | DpSelect, 0});
+    setup.add({WriteAp | ApCsw, CswWord});
+    if (const Ack ack = m_link.transfer(setup, m_values); ack != Ack::Ok) {
+        return statusOf(ack);
+    }
+    return ProbeStatus::Ok;
+}
+
+ProbeStatus CmsisDapProbe::recover()
+{
+    if (!resetLine()) {
+        return ProbeStatus::ProbeLost;
+    }
+    DapLink::Packet packet = m_link.newPacket();
+    packet.add({ReadDp | DpIdcode});
+    if (const Ack ack = m_link.transfer(packet, m_values); ack != Ack::Ok) {
+        return ack == Ack::LinkLost ? ProbeStatus::ProbeLost : ProbeStatus::LinkLost;
+    }
+    if (m_values.at(0) != m_idcode) {
+        return ProbeStatus::LinkLost;
+    }
+    if (!m_link.writeAbort(AbortClearErrors)) {
+        return ProbeStatus::ProbeLost;
+    }
+    const ProbeStatus status = checkPort();
+    if (status == ProbeStatus::Ok) {
+        ++m_repeatedReads;
+    }
+    return status;
+}
+
+ProbeStatus CmsisDapProbe::transferReads(const DapLink::Packet &packet)
+{
+    Ack ack = m_link.transfer(packet, m_values);
+    if (ack == Ack::NoAnswer) {
+        if (const ProbeStatus status = recover(); status != ProbeStatus::Ok) {
+            m_connected = false;
+            return status;
+        }
+        ack = m_link.transfer(packet, m_values);
+    }
+    return finish(ack);
 }
 
 ProbeStatus CmsisDapProbe::readMem32(std::uint32_t address, std::span<std::uint32_t> words)
@@ -225,8 +287,8 @@ ProbeStatus CmsisDapProbe::readBlocks(std::span<BlockRead> blocks)
             continue;
         }
 
-        const ProbeStatus status = finish(m_link.transfer(packet, m_values));
-        if (status == ProbeStatus::LinkLost) {
+        const ProbeStatus status = transferReads(packet);
+        if (isConnectionError(status)) {
             return status;
         }
         if (status == ProbeStatus::Ok) {

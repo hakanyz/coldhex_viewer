@@ -5,7 +5,9 @@
 #include "ui/WatchTreeModel.h"
 
 #include <QAction>
+#include <QActionGroup>
 #include <QClipboard>
+#include <QColorDialog>
 #include <QComboBox>
 #include <QContextMenuEvent>
 #include <QGuiApplication>
@@ -14,7 +16,11 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QScrollBar>
+#include <QMouseEvent>
+#include <QPersistentModelIndex>
 #include <QStyledItemDelegate>
+
+#include <algorithm>
 
 namespace {
 
@@ -87,6 +93,27 @@ public:
     }
 
 protected:
+    // A click beside the check box of a plotted row opens the style menu.
+    bool editorEvent(QEvent *event, QAbstractItemModel *model, const QStyleOptionViewItem &option,
+                     const QModelIndex &index) override
+    {
+        if (QStyledItemDelegate::editorEvent(event, model, option, index)) {
+            return true;
+        }
+        if (index.column() != WatchTreeModel::PlotColumn
+            || event->type() != QEvent::MouseButtonRelease) {
+            return false;
+        }
+        const auto *mouse = static_cast<QMouseEvent *>(event);
+        if (mouse->button() != Qt::LeftButton
+            || !qobject_cast<WatchTreeModel *>(model)->plotStyle(index)) {
+            return false;
+        }
+        qobject_cast<WatchView *>(parent())->showPlotStyleMenu(
+            index, mouse->globalPosition().toPoint());
+        return true;
+    }
+
     // Enter on a wrong expression keeps the editor open.
     bool eventFilter(QObject *object, QEvent *event) override
     {
@@ -119,6 +146,7 @@ WatchView::WatchView(QWidget *parent)
     setEditTriggers(DoubleClicked | EditKeyPressed);
     setExpandsOnDoubleClick(false);
     setItemDelegate(new WatchDelegate(this));
+    setMouseTracking(true);
 
     m_visibleTimer.setSingleShot(true);
     m_visibleTimer.setInterval(20);
@@ -155,7 +183,7 @@ void WatchView::setWatchModel(WatchTreeModel *model)
 {
     m_watchModel = model;
     setModel(model);
-    const int widths[] = {290, 210, 170, 120, 80, 60};
+    const int widths[] = {290, 210, 170, 120, 80, 90};
     for (int column = 0; column < WatchTreeModel::ColumnCount; ++column) {
         header()->resizeSection(column, widths[column]);
     }
@@ -210,6 +238,17 @@ void WatchView::resizeEvent(QResizeEvent *event)
     m_visibleTimer.start();
 }
 
+void WatchView::mouseMoveEvent(QMouseEvent *event)
+{
+    QTreeView::mouseMoveEvent(event);
+    const QModelIndex index = indexAt(event->position().toPoint());
+    if (index.column() == WatchTreeModel::PlotColumn && m_watchModel->plotStyle(index)) {
+        viewport()->setCursor(Qt::PointingHandCursor);
+    } else {
+        viewport()->unsetCursor();
+    }
+}
+
 void WatchView::contextMenuEvent(QContextMenuEvent *event)
 {
     const QModelIndex index = indexAt(event->pos());
@@ -229,6 +268,9 @@ void WatchView::contextMenuEvent(QContextMenuEvent *event)
             }
         });
     }
+    if (m_watchModel->plotStyle(index)) {
+        fillPlotStyleMenu(menu.addMenu(tr("Plot style")), index);
+    }
     // For use in an expression.
     const QString name = m_watchModel->expressionName(index);
     if (!name.isEmpty()) {
@@ -240,6 +282,100 @@ void WatchView::contextMenuEvent(QContextMenuEvent *event)
     }
     menu.addActions(actions());
     menu.exec(event->globalPos());
+}
+
+void WatchView::showPlotStyleMenu(const QModelIndex &index, const QPoint &globalPosition)
+{
+    if (m_watchModel->plotStyle(index)) {
+        auto *menu = new QMenu(this);
+        menu->setAttribute(Qt::WA_DeleteOnClose);
+        fillPlotStyleMenu(menu, index);
+        menu->popup(globalPosition);
+    }
+}
+
+void WatchView::fillPlotStyleMenu(QMenu *menu, const QModelIndex &index)
+{
+    const PlotStyle current = *m_watchModel->plotStyle(index);
+    // The rows may be rebuilt while the menu or the color dialog is open.
+    const auto apply = [this, row = QPersistentModelIndex(index)](auto change) {
+        if (std::optional<PlotStyle> style = m_watchModel->plotStyle(row)) {
+            change(*style);
+            m_watchModel->setPlotStyle(row, *style);
+        }
+    };
+    const auto add = [&](QMenu *target, QActionGroup *group, const QString &text,
+                         const PlotStyle &style, auto change) {
+        QAction *action = target->addAction(plotstyle::samplePixmap(style), text, this,
+                                            [apply, change] { apply(change); });
+        action->setCheckable(true);
+        action->setChecked(style == current);
+        group->addAction(action);
+    };
+
+    QMenu *colors = menu->addMenu(plotstyle::samplePixmap({current.color}), tr("Color"));
+    const QStringList names{tr("Blue"), tr("Orange"), tr("Green"), tr("Pink"),
+                            tr("Red"), tr("Cyan"), tr("Yellow"), tr("Violet")};
+    auto *colorGroup = new QActionGroup(menu);
+    for (std::size_t i = 0; i < theme::plotColors().size(); ++i) {
+        const QColor color = theme::plotColors()[i];
+        add(colors, colorGroup, names.value(static_cast<qsizetype>(i)), {color},
+            [color](PlotStyle &style) { style.color = color; });
+        colorGroup->actions().last()->setChecked(color == current.color);
+    }
+    colors->addSeparator();
+    colors->addAction(tr("Other color..."), this, [this, apply, color = current.color] {
+        auto *dialog = new QColorDialog(color, this);
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        connect(dialog, &QColorDialog::colorSelected, this, [apply](const QColor &chosen) {
+            apply([chosen](PlotStyle &style) { style.color = chosen; });
+        });
+        dialog->open();
+    });
+
+    menu->addSeparator();
+    auto *lineGroup = new QActionGroup(menu);
+    using Line = PlotStyle::Line;
+    for (const auto &[line, text] : {std::pair(Line::Solid, tr("Solid line")),
+                                     std::pair(Line::Dashed, tr("Dashed line")),
+                                     std::pair(Line::Dotted, tr("Dotted line"))}) {
+        PlotStyle style = current;
+        style.line = line;
+        add(menu, lineGroup, text, style, [line = line](PlotStyle &s) { s.line = line; });
+    }
+    menu->addSeparator();
+    auto *markerGroup = new QActionGroup(menu);
+    using Marker = PlotStyle::Marker;
+    for (const auto &[marker, text] : {std::pair(Marker::None, tr("No marker")),
+                                       std::pair(Marker::Square, tr("Square")),
+                                       std::pair(Marker::Triangle, tr("Triangle")),
+                                       std::pair(Marker::Circle, tr("Circle"))}) {
+        PlotStyle style = current;
+        style.marker = marker;
+        add(menu, markerGroup, text, style, [marker = marker](PlotStyle &s) { s.marker = marker; });
+    }
+}
+
+QJsonArray WatchView::saveExpandedRows()
+{
+    m_expanded.clear();
+    saveExpanded({});
+    QList<QStringList> paths = m_expanded.values();
+    std::sort(paths.begin(), paths.end()); // a set has no fixed order
+    QJsonArray rows;
+    for (const QStringList &path : paths) {
+        rows.append(QJsonArray::fromStringList(path));
+    }
+    return rows;
+}
+
+void WatchView::restoreExpandedRows(const QJsonArray &rows)
+{
+    m_expanded.clear();
+    for (const QJsonValue &row : rows) {
+        m_expanded.insert(row.toVariant().toStringList());
+    }
+    restoreExpanded({});
 }
 
 void WatchView::saveExpanded(const QModelIndex &parent)

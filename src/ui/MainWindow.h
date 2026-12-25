@@ -2,6 +2,7 @@
 #define COLDHEX_UI_MAINWINDOW_H
 
 #include "ui/ConsoleDock.h"
+#include "ui/SettingsStore.h"
 #include "worker/ElfLoader.h"
 #include "worker/PollingWorker.h"
 
@@ -13,6 +14,7 @@ class QComboBox;
 class QLabel;
 class QLineEdit;
 class QSortFilterProxyModel;
+class QSplitter;
 class QToolButton;
 class QTreeView;
 class SymbolListModel;
@@ -29,7 +31,15 @@ public:
 
     void openElf(const QString &path);
 
+    // Without this nothing is remembered. Call it before the window is shown;
+    // from then on, changes are saved in the folder by themselves.
+    void useSettings(const QString &folder);
+    void openLastElf();
+
     QMenu *createPopupMenu() override;
+
+protected:
+    void closeEvent(QCloseEvent *event) override;
 
 private:
     using LogLevel = ConsoleDock::Level;
@@ -48,9 +58,11 @@ private:
 
     void connectProbe();
     void showState(PollingWorker::State state);
-    void showSnapshot(const Snapshot &snapshot, double time);
+    void showLinkLoss(ProbeStatus reason);
+    void showSamples(const std::vector<Sample> &samples);
     void togglePlots();
     void updateReads();
+    int samplingInterval() const; // in milliseconds
     void updateRate();
     void showProbes(const std::vector<ProbeInfo> &probes);
     void showConnectError(ProbeStatus status);
@@ -63,6 +75,19 @@ private:
     std::vector<MemoryRegion> expectedProgram() const;
 
     void log(LogLevel level, const QString &text);
+    void setPlotWindow(bool ownWindow);
+
+    void saveSettings();
+    void saveProgram(); // the watch list and plot of the current program
+    void restoreProgram();
+    void warnAboutDamage(const QString &what);
+
+    std::optional<SettingsStore> m_store;
+    QTimer m_saveTimer;
+    bool m_saveFailed = false;
+    QString m_program;   // its watch list is shown; empty until it is restored
+    QString m_lastProgram;
+    QString m_lastProbe; // the last one that was connected
 
     ElfLoader m_loader;
     std::shared_ptr<const ElfSymbols> m_symbols;
@@ -72,7 +97,7 @@ private:
     PollingWorker::State m_state = PollingWorker::State::Disconnected;
     std::vector<ProbeInfo> m_probes; // first entries of m_probeBox; the mock probe is last
     int m_valueCount = 0;
-    int m_snapshotCount = 0; // since the last updateRate()
+    int m_sampleCount = 0; // since the last updateRate()
     QTimer m_rateTimer;
 
     SymbolListModel *m_symbolModel = nullptr;
@@ -97,6 +122,9 @@ private:
     QTreeView *m_symbolView = nullptr;
     WatchView *m_watchView = nullptr;
     PlotPanel *m_plotPanel = nullptr;
+    QSplitter *m_splitter = nullptr; // watch list and plot
+    QByteArray m_splitterState;
+    QByteArray m_plotWindowGeometry;
     ConsoleDock *m_console = nullptr;
     QLabel *m_stateLabel = nullptr;
     QLabel *m_rateLabel = nullptr;
