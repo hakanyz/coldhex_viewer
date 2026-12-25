@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Collects the register descriptions (SVD) of all Cortex-M chips in one file.
 
-    python tools/build_chip_database.py data/chips.db [--local PACK_FOLDER]
+    python tools/build_chip_database.py docs/chips/chips.db [--local PACK_FOLDER]
 
 The CMSIS pack index lists the device packs of all vendors. A pack is a zip
 file; only its SVD files are fetched, not the whole pack. --local also reads
