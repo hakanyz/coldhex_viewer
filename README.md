@@ -1,26 +1,72 @@
 # ColdHex Viewer
 
-Live watch for ARM Cortex-M targets. ColdHex Viewer reads the variables of a
-running program over SWD, without stopping the core, and shows them in a table
-and in graphs.
+[![Release](https://img.shields.io/github/v/release/hakanyz/coldhex_viewer)](https://github.com/hakanyz/coldhex_viewer/releases/latest)
+[![CI](https://github.com/hakanyz/coldhex_viewer/actions/workflows/ci.yml/badge.svg)](https://github.com/hakanyz/coldhex_viewer/actions/workflows/ci.yml)
+![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux-blue)
+[![License](https://img.shields.io/github/license/hakanyz/coldhex_viewer)](LICENSE)
+
+**See inside a running ARM Cortex-M, without stopping it.** ColdHex Viewer reads
+the variables and registers of your firmware over SWD while the core runs, and
+shows them in a table and in live graphs. Open the `.elf` file and connect: no
+project, no changes to the firmware and no serial port are needed.
+
+![Watch list and live graphs of a running STM32F407](images/live-watch.png)
+
+All pictures show real values from an STM32F407, read with a CMSIS-DAP probe.
+
+[Download](https://github.com/hakanyz/coldhex_viewer/releases/latest) ·
+[Install](#install) · [Use](#use) · [Registers](#registers) ·
+[Build from source](#build-from-source)
 
 ## Features
+
+**Watch**
 
 - Loads the variables from firmware with debug information (`.elf`, `.axf`,
   `.out`): structures, arrays, enumerations and bit fields
 - Shows `char` arrays as text
 - Changes values while the program runs, and confirms each change
 - Calculated rows, such as `error = g_motor.target - g_motor.speed`
-- Live graphs with shared or separate scales, line styles and markers, and
-  export to CSV
-- Samples plotted values up to 1000 times per second and faster, depending on
-  the probe
 - Shows and plots the registers of the chip by name, down to single bits, with
   the SVD file of its vendor
+
+**Plot**
+
+- Live graphs with shared or separate scales, line styles and markers
+- Samples plotted values up to 1000 times per second and faster, depending on
+  the probe
+- Moves the graphs to a window of their own, for a second screen
+- Exports the samples to CSV
+
+**Work without worries**
+
+- Loads the file again after every build and keeps the watch list
 - Remembers the watch list and graphs of each program
 - Warns when the program in the target is not the loaded file
 - Connects again by itself after a lost connection
+- Works offline
 - A mock probe to try the program without hardware
+
+### Fast enough for short events
+
+One second of a running program: a 50 Hz sine, a pulse of only 2 ms, and the angle
+of a simulated encoder.
+
+![A 50 Hz sine and a 2 ms pulse in the graph](images/fast-plot.png)
+
+### Graphs in their own window
+
+**Own window** separates the graphs from the watch list, so both have enough space.
+Close the window to put them back.
+
+![The graphs in their own window, in front of the watch list](images/own-window.png)
+
+### Registers by name
+
+The counter of a timer and the signal it makes, with the bits of its control
+register. See [Registers](#registers) for the setup.
+
+![Registers of a timer with their bits and a graph](images/registers.png)
 
 ## Supported hardware
 
