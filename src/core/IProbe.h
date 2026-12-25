@@ -22,6 +22,10 @@ struct BlockRead
     std::uint32_t address = 0;
     std::span<std::uint32_t> words{}; // unspecified unless status is Ok
     ProbeStatus status = ProbeStatus::Ok;
+    // 4, or 1 or 2 for a single register of that size. Reading such a register
+    // with 32 bits would also read its neighbours, which can change them. The
+    // one word then holds the value.
+    std::uint32_t accessSize = 4;
 };
 
 // Access to the memory of a Cortex-M target, implemented by real probes and by
@@ -56,7 +60,12 @@ public:
     [[nodiscard]] virtual ProbeStatus readBlocks(std::span<BlockRead> blocks)
     {
         for (BlockRead &block : blocks) {
-            block.status = readMem32(block.address, block.words);
+            const std::uint32_t start = block.address & ~(4 - block.accessSize);
+            block.status = readMem32(start, block.words);
+            if (block.accessSize < 4 && block.status == ProbeStatus::Ok) {
+                block.words[0] = (block.words[0] >> (8 * (block.address - start)))
+                    & ((1u << (8 * block.accessSize)) - 1);
+            }
             if (isConnectionError(block.status)) {
                 return block.status;
             }

@@ -37,6 +37,8 @@ public:
         {
         }
         bool add(Transfer transfer);
+        // Whether these transfers still fit.
+        bool hasRoom(std::size_t writes, std::size_t reads) const;
         // Number of reads that still fit after one more write.
         std::size_t readsLeftAfterWrite() const;
         std::span<const Transfer> transfers() const { return m_transfers; }

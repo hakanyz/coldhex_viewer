@@ -64,14 +64,30 @@ QStringList ExpressionEdit::completions() const
         return result;
     }
 
+    // "PERIPHERAL.REGISTER" is one name, but it is offered in two steps.
+    const auto addRegisters = [&] {
+        const bool hasPoint = name.contains(QLatin1Char('.'));
+        for (const VariableNode &reg : m_symbols->registers()) {
+            const QString full = QString::fromStdString(reg.name);
+            const QString candidate = hasPoint ? full : full.section(QLatin1Char('.'), 0, 0);
+            if (candidate.startsWith(name, Qt::CaseInsensitive)
+                && (result.isEmpty() || result.last() != candidate)) {
+                result.append(candidate);
+            }
+        }
+    };
+
     const auto point = name.lastIndexOf(QLatin1Char('.'));
     if (point >= 0) {
         const QString prefix = name.mid(point + 1);
         const auto object = m_symbols->findPath(name.left(point).toStdString());
-        if (!object || m_symbols->type(object->type).kind == TypeKind::Array) {
+        if (object && m_symbols->type(object->type).kind == TypeKind::Array) {
             return result;
         }
-        for (std::uint32_t i = 0; i < m_symbols->childCount(*object); ++i) {
+        if (!object) {
+            addRegisters();
+        }
+        for (std::uint32_t i = 0; object && i < m_symbols->childCount(*object); ++i) {
             const QString member = QString::fromStdString(m_symbols->child(*object, i).name);
             if (member.startsWith(prefix, Qt::CaseInsensitive)
                 && !member.startsWith(QLatin1Char('<'))) {
@@ -89,6 +105,7 @@ QStringList ExpressionEdit::completions() const
                 containing.append(candidate);
             }
         }
+        addRegisters();
         result += containing;
         result.removeDuplicates();
     }
@@ -115,4 +132,12 @@ void ExpressionEdit::insertCompletion(const QString &name)
     const int end = cursorPosition();
     setText(text().left(start) + name + text().mid(end));
     setCursorPosition(start + static_cast<int>(name.size()));
+
+    // A peripheral alone cannot be added, so go on with its registers.
+    const std::string path = name.toStdString();
+    if (m_symbols && !m_symbols->findPath(path) && m_symbols->firstRegisterOf(path)) {
+        insert(QStringLiteral("."));
+        // Later, because the list that was just used is still closing.
+        QMetaObject::invokeMethod(this, &ExpressionEdit::showCompletions, Qt::QueuedConnection);
+    }
 }

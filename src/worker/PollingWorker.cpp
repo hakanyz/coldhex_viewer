@@ -309,15 +309,18 @@ void PollingWorker::reportRepeatedReads()
 ProbeStatus PollingWorker::readBlocks(Snapshot &blocks, const std::vector<MemoryRange> &ranges)
 {
     std::size_t wordCount = 0;
+    const auto wordsOf = [](const MemoryRange &range) { return (range.size + 3) / 4; };
     for (const MemoryRange &range : ranges) {
-        wordCount += range.size / 4;
+        wordCount += wordsOf(range);
     }
     std::vector<std::uint32_t> words(wordCount);
     std::vector<BlockRead> reads;
     std::span<std::uint32_t> rest(words);
     for (const MemoryRange &range : ranges) {
-        reads.push_back({.address = range.address, .words = rest.first(range.size / 4)});
-        rest = rest.subspan(range.size / 4);
+        reads.push_back({.address = range.address,
+                         .words = rest.first(wordsOf(range)),
+                         .accessSize = range.accessSize});
+        rest = rest.subspan(wordsOf(range));
     }
 
     const ProbeStatus result = m_probe->readBlocks(reads);
@@ -330,7 +333,7 @@ ProbeStatus PollingWorker::readBlocks(Snapshot &blocks, const std::vector<Memory
         if (read.status == ProbeStatus::Ok) {
             block.bytes.reserve(read.words.size() * 4);
             for (const std::uint32_t word : read.words) {
-                for (int shift = 0; shift < 32; shift += 8) {
+                for (int shift = 0; shift < 8 * static_cast<int>(read.accessSize); shift += 8) {
                     block.bytes.push_back(static_cast<std::uint8_t>(word >> shift));
                 }
             }

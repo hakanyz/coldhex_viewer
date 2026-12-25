@@ -245,7 +245,8 @@ ProbeStatus CmsisDapProbe::readBlocks(std::span<BlockRead> blocks)
         return ProbeStatus::NotConnected;
     }
     for (BlockRead &block : blocks) {
-        block.status = block.address % 4 == 0 ? ProbeStatus::Ok : ProbeStatus::Misaligned;
+        block.status = block.address % block.accessSize == 0 ? ProbeStatus::Ok
+                                                             : ProbeStatus::Misaligned;
     }
 
     struct Position
@@ -260,12 +261,32 @@ ProbeStatus CmsisDapProbe::readBlocks(std::span<BlockRead> blocks)
         const Position start = position;
         const bool single = start.block < singleUntil;
         DapLink::Packet packet = m_link.newPacket();
-        std::vector<std::uint32_t *> targets;
+        struct Target
+        {
+            std::uint32_t *word;
+            std::uint32_t shift = 0;
+            std::uint32_t mask = 0xFFFFFFFF;
+        };
+        std::vector<Target> targets;
 
         while (position.block < blocks.size() && !(single && position.block != start.block)) {
             BlockRead &block = blocks[position.block];
             if (block.status != ProbeStatus::Ok || position.word == block.words.size()) {
                 position = {position.block + 1, 0};
+                continue;
+            }
+            if (block.accessSize != 4) {
+                if (!packet.hasRoom(3, 1)) {
+                    break;
+                }
+                // The value comes in the byte lanes that match the address.
+                packet.add({WriteAp | ApCsw, CswBase | (block.accessSize / 2)});
+                packet.add({WriteAp | ApTar, block.address});
+                packet.add({ReadAp | ApDrw});
+                packet.add({WriteAp | ApCsw, CswWord});
+                targets.push_back({&block.words[0], 8 * (block.address % 4),
+                                   (1u << (8 * block.accessSize)) - 1});
+                position.word = block.words.size();
                 continue;
             }
             const auto address
@@ -279,7 +300,7 @@ ProbeStatus CmsisDapProbe::readBlocks(std::span<BlockRead> blocks)
             packet.add({WriteAp | ApTar, address});
             for (std::size_t i = 0; i < count; ++i) {
                 packet.add({ReadAp | ApDrw});
-                targets.push_back(&block.words[position.word + i]);
+                targets.push_back({&block.words[position.word + i]});
             }
             position.word += count;
         }
@@ -293,7 +314,7 @@ ProbeStatus CmsisDapProbe::readBlocks(std::span<BlockRead> blocks)
         }
         if (status == ProbeStatus::Ok) {
             for (std::size_t i = 0; i < targets.size(); ++i) {
-                *targets[i] = m_values[i];
+                *targets[i].word = (m_values[i] >> targets[i].shift) & targets[i].mask;
             }
             continue;
         }

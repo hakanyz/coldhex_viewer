@@ -29,6 +29,7 @@ add_library(coldhex_core STATIC
     core/PlatformTime.h
     core/ProbeList.cpp
     core/ProbeList.h
+    core/Registers.h
     core/Types.h
     core/ValueFormat.cpp
     core/ValueFormat.h
@@ -45,6 +46,7 @@ target_link_libraries(coldhex_core
 
 # Threads and widgets. A library, so that the tests can use it.
 add_library(coldhex_ui STATIC
+    ui/ChipListModel.h
     ui/ConsoleDock.cpp
     ui/ConsoleDock.h
     ui/ExpressionEdit.cpp
@@ -59,6 +61,8 @@ add_library(coldhex_ui STATIC
     ui/PlotStyle.h
     ui/PlotView.cpp
     ui/PlotView.h
+    ui/RegisterModel.cpp
+    ui/RegisterModel.h
     ui/SettingsStore.cpp
     ui/SettingsStore.h
     ui/SymbolListModel.cpp
@@ -69,10 +73,14 @@ add_library(coldhex_ui STATIC
     ui/WatchTreeModel.h
     ui/WatchView.cpp
     ui/WatchView.h
+    worker/ChipDatabase.cpp
+    worker/ChipDatabase.h
     worker/ElfLoader.cpp
     worker/ElfLoader.h
     worker/PollingWorker.cpp
     worker/PollingWorker.h
+    worker/SvdReader.cpp
+    worker/SvdReader.h
 )
 set_target_properties(coldhex_ui PROPERTIES AUTOMOC ON)
 target_link_libraries(coldhex_ui

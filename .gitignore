@@ -44,3 +44,6 @@ Desktop.ini
 *~
 *.swp
 *.log
+
+# Chip descriptions of the vendors, never published
+data/

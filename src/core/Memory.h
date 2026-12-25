@@ -11,6 +11,7 @@ struct MemoryRange
 {
     std::uint32_t address = 0;
     std::uint32_t size = 0;
+    std::uint32_t accessSize = 4; // see BlockRead
 
     bool operator==(const MemoryRange &) const = default;
 };
@@ -35,8 +36,9 @@ struct MemoryBlock
 };
 
 // Joins the ranges into as few word-aligned blocks as possible. A small gap is
-// read along, because every separate block costs a round trip to the probe.
-// The result is sorted by address and has no overlaps.
+// read along, because every separate block costs a round trip to the probe. But
+// never between registers, where reading can change something. The result is
+// sorted by address; only single registers of 1 or 2 bytes may overlap others.
 std::vector<MemoryRange> planReads(std::vector<MemoryRange> ranges);
 
 // What a programmer writes to the internal Flash: only regions with content, each

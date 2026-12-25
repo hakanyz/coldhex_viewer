@@ -25,6 +25,7 @@ public:
         // What the probe saw
         int packets = 0;
         int writes = 0; // accesses that changed target memory
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> reads{}; // address and size
         std::uint32_t clock = 0;
         bool closed = false;
     };
