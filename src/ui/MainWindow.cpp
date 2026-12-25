@@ -250,13 +250,15 @@ void MainWindow::createSettingsDock()
     m_speedBox->setCurrentIndex(3);
     m_speedBox->setToolTip(tr("SWD clock. Choose a lower one for long wires."));
     m_rateBox = new QComboBox;
-    for (const int rate : {5, 10, 20, 50, 100}) {
+    for (const int rate : {5, 10, 20, 50, 100, 200, 500, 1000}) {
         m_rateBox->addItem(tr("%1 Hz").arg(rate), rate);
     }
+    m_rateBox->addItem(tr("Fastest"), 0);
+    m_rateBox->setToolTip(tr("Above 50 Hz, only plotted values are read that often. The status "
+                             "bar shows the rate that is reached."));
     m_rateBox->setCurrentIndex(2);
     connect(m_rateBox, &QComboBox::currentIndexChanged, this, [this] {
-        const int interval = 1000 / m_rateBox->currentData().toInt();
-        QMetaObject::invokeMethod(m_worker, [worker = m_worker, interval] {
+        QMetaObject::invokeMethod(m_worker, [worker = m_worker, interval = samplingInterval()] {
             worker->setInterval(interval);
         });
     });
@@ -367,14 +369,16 @@ void MainWindow::createCentralArea()
                     : tr("%1 cannot be written.").arg(name));
     });
 
-    auto *splitter = new QSplitter(Qt::Vertical);
-    splitter->setChildrenCollapsible(false);
-    splitter->addWidget(group);
-    splitter->addWidget(m_plotPanel);
-    splitter->setSizes({500, 400});
+    connect(m_plotPanel, &PlotPanel::ownWindowRequested, this, &MainWindow::setPlotWindow);
+
+    m_splitter = new QSplitter(Qt::Vertical);
+    m_splitter->setChildrenCollapsible(false);
+    m_splitter->addWidget(group);
+    m_splitter->addWidget(m_plotPanel);
+    m_splitter->setSizes({500, 400});
     auto *central = new QWidget;
     auto *layout = new QVBoxLayout(central);
-    layout->addWidget(splitter);
+    layout->addWidget(m_splitter);
     setCentralWidget(central);
 
     m_stateLabel = new QLabel;
@@ -389,7 +393,14 @@ void MainWindow::startWorker()
     m_worker->moveToThread(&m_workerThread);
     connect(&m_workerThread, &QThread::finished, m_worker, &QObject::deleteLater);
     connect(m_worker, &PollingWorker::stateChanged, this, &MainWindow::showState);
-    connect(m_worker, &PollingWorker::snapshotReady, this, &MainWindow::showSnapshot);
+    connect(m_worker, &PollingWorker::linkLost, this, &MainWindow::showLinkLoss);
+    connect(m_worker, &PollingWorker::readsRepeated, this, [this](int count) {
+        log(LogLevel::Warning,
+            (count == 1 ? tr("A read from the target was damaged and repeated.")
+                        : tr("%1 reads from the target were damaged and repeated.").arg(count))
+                + QLatin1Char(' ') + tr("Check the wires or choose a lower speed."));
+    });
+    connect(m_worker, &PollingWorker::samplesReady, this, &MainWindow::showSamples);
     connect(m_worker, &PollingWorker::probesFound, this, &MainWindow::showProbes);
     connect(m_worker, &PollingWorker::connectFailed, this, &MainWindow::showConnectError);
     connect(m_worker, &PollingWorker::targetFound, this, [this](quint32 idcode, quint32 cpuid) {
@@ -487,6 +498,23 @@ void MainWindow::showElfError(ElfError error, const QString &detail)
         text += QLatin1Char(' ') + tr("The variables loaded before are kept.");
     }
     log(LogLevel::Error, text);
+}
+
+void MainWindow::setPlotWindow(bool ownWindow)
+{
+    if (ownWindow) {
+        m_splitterState = m_splitter->saveState();
+        m_plotPanel->setParent(this, Qt::Window);
+        m_plotPanel->setWindowTitle(tr("Plot - %1").arg(QApplication::applicationName()));
+        if (!m_plotPanel->restoreGeometry(m_plotWindowGeometry)) {
+            m_plotPanel->resize(1000, 600);
+        }
+    } else {
+        m_plotWindowGeometry = m_plotPanel->saveGeometry();
+        m_splitter->addWidget(m_plotPanel);
+        m_splitter->restoreState(m_splitterState);
+    }
+    m_plotPanel->setVisible(!m_watchModel->plottedSeries().empty());
 }
 
 void MainWindow::addSelectedVariables()
@@ -609,14 +637,30 @@ ProbeFactory MainWindow::probeFactory() const
 
 void MainWindow::connectProbe()
 {
-    const int interval = 1000 / m_rateBox->currentData().toInt();
-    QMetaObject::invokeMethod(m_worker, [worker = m_worker, interval, factory = probeFactory(),
-                                         program = expectedProgram()] {
+    QMetaObject::invokeMethod(m_worker, [worker = m_worker, interval = samplingInterval(),
+                                         factory = probeFactory(), program = expectedProgram()] {
         worker->setInterval(interval);
         worker->stop(); // a comparison belongs to the new connection
         worker->setProgram(program);
         worker->start(factory);
     });
+}
+
+void MainWindow::showLinkLoss(ProbeStatus reason)
+{
+    QString text;
+    switch (reason) {
+    case ProbeStatus::ProbeLost:
+        text = tr("the probe does not answer on USB");
+        break;
+    case ProbeStatus::TargetReset:
+        text = tr("the target lost its power for a moment");
+        break;
+    default:
+        text = tr("the target does not answer");
+        break;
+    }
+    log(LogLevel::Error, tr("Connection lost, %1. Trying again.").arg(text));
 }
 
 void MainWindow::showState(PollingWorker::State state)
@@ -645,9 +689,9 @@ void MainWindow::showState(PollingWorker::State state)
     }
     m_stateLabel->setText(QStringLiteral("<span style=\"color:%1\">\u25CF</span>&nbsp;&nbsp;%2")
                               .arg(color.name(), text));
-    if (changed) {
-        log(state == PollingWorker::State::Reconnecting ? LogLevel::Error : LogLevel::Info,
-            text + QLatin1Char('.'));
+    // The loss of a connection is logged by showLinkLoss().
+    if (changed && state != PollingWorker::State::Reconnecting) {
+        log(LogLevel::Info, text + QLatin1Char('.'));
     }
 
     const bool live = state == PollingWorker::State::Connected && !m_pauseAction->isChecked();
@@ -685,28 +729,42 @@ void MainWindow::togglePlots()
     }
 }
 
-void MainWindow::showSnapshot(const Snapshot &snapshot, double time)
+void MainWindow::showSamples(const std::vector<Sample> &samples)
 {
-    ++m_snapshotCount;
-    m_watchModel->applySnapshot(snapshot);
-    m_plotPanel->addSamples(time, m_watchModel->plotSamples(snapshot));
+    m_sampleCount += static_cast<int>(samples.size());
+    // The graph gets every sample, the table only the latest values.
+    const auto latest = std::find_if(samples.rbegin(), samples.rend(),
+                                     [](const Sample &sample) { return sample.isComplete; });
+    if (latest != samples.rend()) {
+        m_watchModel->applySnapshot(latest->blocks);
+    }
+    for (const Sample &sample : samples) {
+        m_plotPanel->addSamples(sample.time, m_watchModel->plotSamples(sample.blocks));
+    }
+}
+
+int MainWindow::samplingInterval() const
+{
+    const int rate = m_rateBox->currentData().toInt();
+    return rate > 0 ? 1000 / rate : 0;
 }
 
 void MainWindow::updateReads()
 {
     std::vector<MemoryRange> ranges = m_watchModel->setVisibleRows(m_watchView->visibleRows());
     m_valueCount = m_watchModel->visibleValueCount();
-    QMetaObject::invokeMethod(m_worker, [worker = m_worker, ranges = std::move(ranges)] {
-        worker->setRanges(ranges);
+    QMetaObject::invokeMethod(m_worker, [worker = m_worker, ranges = std::move(ranges),
+                                         plotted = m_watchModel->plottedRanges()] {
+        worker->setRanges(ranges, plotted);
     });
 }
 
 void MainWindow::updateRate()
 {
-    m_rateLabel->setText(m_snapshotCount > 0
-                             ? tr("%1 values, %2 Hz").arg(m_valueCount).arg(m_snapshotCount)
+    m_rateLabel->setText(m_sampleCount > 0
+                             ? tr("%1 values, %2 Hz").arg(m_valueCount).arg(m_sampleCount)
                              : QString());
-    m_snapshotCount = 0;
+    m_sampleCount = 0;
 }
 
 void MainWindow::log(LogLevel level, const QString &text)

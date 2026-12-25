@@ -62,7 +62,8 @@ struct WatchTreeModel::Item
     qint64 changedAt = -1;             // -1: not highlighted
 
     int plotId = -1; // -1: not plotted
-    int plotColor = 0;
+    PlotStyle plotStyle{};
+    bool plotColorChosen = false; // by the user
 };
 
 WatchTreeModel::WatchTreeModel(QObject *parent)
@@ -197,7 +198,8 @@ void WatchTreeModel::copyState(const Item &from, Item &to) const
 {
     to.format = from.format;
     to.plotId = from.plotId;
-    to.plotColor = from.plotColor;
+    to.plotStyle = from.plotStyle;
+    to.plotColorChosen = from.plotColorChosen;
     if (!from.hasChildren || !to.resolved) {
         return;
     }
@@ -488,6 +490,14 @@ std::vector<MemoryRange> WatchTreeModel::setVisibleRows(const QModelIndexList &r
             appendRanges(*item, ranges);
         }
     }
+    const std::vector<MemoryRange> plotted = plottedRanges();
+    ranges.insert(ranges.end(), plotted.begin(), plotted.end());
+    return ranges;
+}
+
+std::vector<MemoryRange> WatchTreeModel::plottedRanges() const
+{
+    std::vector<MemoryRange> ranges;
     for (const Item *item : m_plotted) {
         appendRanges(*item, ranges);
     }
@@ -587,16 +597,40 @@ void WatchTreeModel::setPlotted(const QModelIndex &index, bool plotted)
     }
     item->plotId = -1;
     if (plotted) {
-        // The first color that is free, or the least used one.
-        std::vector<int> used(theme::plotColors().size(), 0);
-        for (const Item *other : m_plotted) {
-            ++used[other->plotColor];
+        if (!item->plotColorChosen) {
+            // The first color that is free, or the least used one.
+            const auto uses = [this](const QColor &color) {
+                return std::count_if(m_plotted.begin(), m_plotted.end(), [&](const Item *other) {
+                    return other->plotStyle.color == color;
+                });
+            };
+            const std::vector<QColor> &colors = theme::plotColors();
+            item->plotStyle.color = *std::min_element(
+                colors.begin(), colors.end(),
+                [&](const QColor &a, const QColor &b) { return uses(a) < uses(b); });
         }
-        item->plotColor
-            = static_cast<int>(std::min_element(used.begin(), used.end()) - used.begin());
         item->plotId = m_nextPlotId++;
     }
     collectPlotted();
+    const QModelIndex changed = indexOf(*item, PlotColumn);
+    emit dataChanged(changed, changed);
+    emit plotsChanged();
+}
+
+std::optional<PlotStyle> WatchTreeModel::plotStyle(const QModelIndex &index) const
+{
+    const Item *item = itemAt(index);
+    return item && item->plotId >= 0 ? std::optional(item->plotStyle) : std::nullopt;
+}
+
+void WatchTreeModel::setPlotStyle(const QModelIndex &index, const PlotStyle &style)
+{
+    if (!plotStyle(index)) {
+        return;
+    }
+    Item *item = itemAt(index);
+    item->plotColorChosen |= style.color != item->plotStyle.color;
+    item->plotStyle = style;
     const QModelIndex changed = indexOf(*item, PlotColumn);
     emit dataChanged(changed, changed);
     emit plotsChanged();
@@ -619,7 +653,7 @@ std::vector<PlotSeries> WatchTreeModel::plottedSeries() const
 {
     std::vector<PlotSeries> series;
     for (const Item *item : m_plotted) {
-        series.push_back({item->plotId, plotName(*item), theme::plotColors().at(item->plotColor)});
+        series.push_back({item->plotId, plotName(*item), item->plotStyle});
     }
     return series;
 }
@@ -959,7 +993,7 @@ QVariant WatchTreeModel::data(const QModelIndex &index, int role) const
         return {};
     case Qt::DecorationRole:
         return index.column() == PlotColumn && item.plotId >= 0
-            ? QVariant(theme::plotColors().at(item.plotColor))
+            ? QVariant(plotstyle::samplePixmap(item.plotStyle, true))
             : QVariant();
     case Qt::ForegroundRole:
         if (index.column() == AddressColumn) {
@@ -983,6 +1017,9 @@ QVariant WatchTreeModel::data(const QModelIndex &index, int role) const
             ? QVariant()
             : QVariant(theme::fixedFont());
     case Qt::ToolTipRole:
+        if (index.column() == PlotColumn && item.plotId >= 0) {
+            return tr("Click the line to choose its color, style and marker");
+        }
         if (item.calculation) {
             return index.column() == ValueColumn ? tr("Calculated, cannot be changed")
                                                  : item.calculation->source;

@@ -10,7 +10,9 @@ enum class ProbeStatus {
     CannotOpen,   // the probe is gone, in use, or access is denied
     NoTarget,     // the probe works, but no chip answers
     TargetError,  // a chip answers, but its debug port does not start
-    LinkLost,     // the probe or the target stopped answering
+    LinkLost,     // the target stopped answering
+    ProbeLost,    // the probe itself stopped answering
+    TargetReset,  // the debug port started again, so the target lost its power
     Misaligned,   // the address does not match the access size
     BusFault,     // the target rejected the address
 };
@@ -40,6 +42,9 @@ public:
 
     // Identification of the debug port, 0 if there is none.
     virtual std::uint32_t idcode() const { return 0; }
+
+    // How many reads were damaged on the way and had to be repeated so far.
+    virtual std::uint32_t repeatedReads() const { return 0; }
 
     // Reads consecutive words. On error the content of `words` is unspecified.
     [[nodiscard]] virtual ProbeStatus readMem32(std::uint32_t address,

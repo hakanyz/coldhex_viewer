@@ -23,6 +23,9 @@ private slots:
     void reconnectsAfterLinkLoss();
     void noticesLinkLossWithoutReads();
     void pauseStopsSnapshots();
+    void samplesFast_data();
+    void samplesFast();
+    void readsOnlyFastRangesOften();
     void reportsFailedConnection();
     void reportsWriteResult();
     void comparesProgram();
@@ -54,7 +57,7 @@ void TestWorker::readsPeriodically()
 {
     PollingWorker worker;
     QSignalSpy states(&worker, &PollingWorker::stateChanged);
-    QSignalSpy snapshots(&worker, &PollingWorker::snapshotReady);
+    QSignalSpy snapshots(&worker, &PollingWorker::samplesReady);
     worker.setInterval(5);
     worker.setRanges({{MockProbe::RamBase, 4}});
     worker.start(factory());
@@ -62,7 +65,7 @@ void TestWorker::readsPeriodically()
 
     QCOMPARE(m_probe->writeMem32(MockProbe::RamBase, 0x11223344), ProbeStatus::Ok);
     QTRY_VERIFY(snapshots.size() >= 3);
-    const auto snapshot = snapshots.last().at(0).value<Snapshot>();
+    const auto snapshot = snapshots.last().at(0).value<std::vector<Sample>>().back().blocks;
     QCOMPARE(snapshot.size(), 1u);
     QCOMPARE(snapshot[0].bytes, (std::vector<std::uint8_t>{0x44, 0x33, 0x22, 0x11}));
 
@@ -76,7 +79,7 @@ void TestWorker::runsInItsOwnThread()
     auto *worker = new PollingWorker;
     worker->moveToThread(&thread);
     connect(&thread, &QThread::finished, worker, &QObject::deleteLater);
-    QSignalSpy snapshots(worker, &PollingWorker::snapshotReady);
+    QSignalSpy snapshots(worker, &PollingWorker::samplesReady);
     thread.start();
 
     QMetaObject::invokeMethod(worker, [&] {
@@ -120,13 +123,13 @@ void TestWorker::bitFieldWriteKeepsOtherBits()
 void TestWorker::oneBadAddressDoesNotStopTheRest()
 {
     PollingWorker worker;
-    QSignalSpy snapshots(&worker, &PollingWorker::snapshotReady);
+    QSignalSpy snapshots(&worker, &PollingWorker::samplesReady);
     QSignalSpy failures(&worker, &PollingWorker::writeFailed);
     worker.setInterval(5);
     worker.setRanges({{0x10000000, 4}, {MockProbe::RamBase, 4}});
     worker.start(factory());
     QTRY_VERIFY(!snapshots.isEmpty());
-    const auto snapshot = snapshots.last().at(0).value<Snapshot>();
+    const auto snapshot = snapshots.last().at(0).value<std::vector<Sample>>().back().blocks;
     QCOMPARE(snapshot.size(), 2u);
     QCOMPARE(snapshot[0].status, ProbeStatus::BusFault);
     QCOMPARE(snapshot[1].status, ProbeStatus::Ok);
@@ -140,7 +143,7 @@ void TestWorker::reconnectsAfterLinkLoss()
 {
     PollingWorker worker;
     QSignalSpy states(&worker, &PollingWorker::stateChanged);
-    QSignalSpy snapshots(&worker, &PollingWorker::snapshotReady);
+    QSignalSpy snapshots(&worker, &PollingWorker::samplesReady);
     worker.setInterval(5);
     worker.setRanges({{MockProbe::RamBase, 4}});
     worker.start(factory());
@@ -168,7 +171,7 @@ void TestWorker::noticesLinkLossWithoutReads()
 void TestWorker::pauseStopsSnapshots()
 {
     PollingWorker worker;
-    QSignalSpy snapshots(&worker, &PollingWorker::snapshotReady);
+    QSignalSpy snapshots(&worker, &PollingWorker::samplesReady);
     worker.setInterval(5);
     worker.setRanges({{MockProbe::RamBase, 4}});
     worker.setPaused(true);
@@ -177,6 +180,77 @@ void TestWorker::pauseStopsSnapshots()
     QCOMPARE(snapshots.size(), 0);
     worker.setPaused(false);
     QTRY_VERIFY(!snapshots.isEmpty());
+}
+
+void TestWorker::samplesFast_data()
+{
+    QTest::addColumn<int>("interval");
+    QTest::addColumn<int>("expected"); // in half a second, with much reserve
+    QTest::newRow("50 Hz") << 20 << 10;
+    QTest::newRow("100 Hz") << 10 << 30;
+    QTest::newRow("200 Hz") << 5 << 60;
+    QTest::newRow("1000 Hz") << 1 << 150;
+    QTest::newRow("fastest") << 0 << 500;
+}
+
+void TestWorker::samplesFast()
+{
+    QFETCH(int, interval);
+    QFETCH(int, expected);
+    PollingWorker worker;
+    int signalCount = 0;
+    std::vector<double> times;
+    connect(&worker, &PollingWorker::samplesReady, this, [&](const std::vector<Sample> &samples) {
+        ++signalCount;
+        QVERIFY(samples.size() <= 80);
+        for (const Sample &sample : samples) {
+            times.push_back(sample.time);
+        }
+    });
+    worker.setInterval(interval);
+    worker.setRanges({{MockProbe::RamBase, 4}});
+    worker.start(factory());
+    QTest::qWait(500);
+    worker.stop(); // sends the rest
+    QVERIFY(static_cast<int>(times.size()) >= expected);
+    // Few signals, whatever the rate is, and no sample is lost or out of order.
+    QVERIFY(signalCount <= 40);
+    QVERIFY(std::is_sorted(times.begin(), times.end()));
+}
+
+void TestWorker::readsOnlyFastRangesOften()
+{
+    PollingWorker worker;
+    std::vector<Sample> samples;
+    connect(&worker, &PollingWorker::samplesReady, this, [&](const std::vector<Sample> &more) {
+        samples.insert(samples.end(), more.begin(), more.end());
+    });
+    const MemoryRange fast{MockProbe::RamBase + 0x100, 4};
+    worker.setInterval(1);
+    worker.setRanges({{MockProbe::RamBase, 4}, fast}, {fast});
+    worker.start(factory());
+    QTest::qWait(400);
+    worker.stop();
+    int complete = 0;
+    for (const Sample &sample : samples) {
+        std::uint32_t offset = 0;
+        QVERIFY(findBlock(sample.blocks, fast, offset));
+        QCOMPARE(sample.blocks.size(), sample.isComplete ? 2u : 1u);
+        complete += sample.isComplete;
+    }
+    QVERIFY(samples.front().isComplete);
+    QVERIFY(complete >= 3 && complete <= 9);
+    QVERIFY(static_cast<int>(samples.size()) > 5 * complete);
+
+    // A slow rate reads everything each time.
+    samples.clear();
+    worker.setInterval(30);
+    worker.start(factory());
+    QTest::qWait(200);
+    worker.stop();
+    QVERIFY(!samples.empty());
+    QVERIFY(std::all_of(samples.begin(), samples.end(),
+                        [](const Sample &sample) { return sample.isComplete; }));
 }
 
 void TestWorker::reportsFailedConnection()
@@ -227,7 +301,7 @@ void TestWorker::comparesProgram()
 
     PollingWorker worker;
     QSignalSpy checks(&worker, &PollingWorker::programChecked);
-    QSignalSpy snapshots(&worker, &PollingWorker::snapshotReady);
+    QSignalSpy snapshots(&worker, &PollingWorker::samplesReady);
     worker.setInterval(5);
     worker.setRanges({{0x08000000, 4}});
     worker.setProgram({program});

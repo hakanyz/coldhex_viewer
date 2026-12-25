@@ -6,6 +6,7 @@
 #include "core/ValueFormat.h"
 
 #include "ui/PlotData.h"
+#include "ui/PlotStyle.h"
 
 #include <QAbstractItemModel>
 #include <QElapsedTimer>
@@ -56,6 +57,8 @@ public:
     // Tells which rows are on screen; returns the memory needed to update them
     // and the plotted rows.
     std::vector<MemoryRange> setVisibleRows(const QModelIndexList &rows);
+    // The memory for the plotted rows only.
+    std::vector<MemoryRange> plottedRanges() const;
     int visibleValueCount() const { return static_cast<int>(m_visible.size()); }
     void applySnapshot(const std::vector<MemoryBlock> &blocks);
 
@@ -64,6 +67,10 @@ public:
     std::vector<PlotSample> plotSamples(const std::vector<MemoryBlock> &blocks) const;
     bool isPlottable(const QModelIndex &index) const;
     void setPlotted(const QModelIndex &index, bool plotted);
+    // The style is kept when a row is not plotted for a while. Until a color is
+    // chosen, each plotted row gets a free one.
+    std::optional<PlotStyle> plotStyle(const QModelIndex &index) const; // of a plotted row
+    void setPlotStyle(const QModelIndex &index, const PlotStyle &style);
 
     // While not live, values are shown as outdated and cannot be edited.
     void setLive(bool live);

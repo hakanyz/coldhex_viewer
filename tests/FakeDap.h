@@ -19,6 +19,8 @@ public:
         bool debugPowerWorks = true;
         bool padResponses = true; // like HID reports
         int waitAnswers = 0;      // the next accesses to the AP are answered WAIT
+        int skipAccesses = 0;     // to the AP, before the disturbed ones
+        int disturbed = 0;        // the next accesses to the AP get no valid answer
 
         // What the probe saw
         int packets = 0;

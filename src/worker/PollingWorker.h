@@ -16,6 +16,14 @@
 using ProbeFactory = std::function<std::unique_ptr<IProbe>()>;
 using Snapshot = std::vector<MemoryBlock>; // sorted by address
 
+// What one round of reading gave.
+struct Sample
+{
+    Snapshot blocks{};
+    double time = 0;        // in seconds since the worker was created
+    bool isComplete = true; // otherwise only the fast ranges
+};
+
 // Owns the probe and is the only one to talk to it. Lives in its own thread:
 // call the slots and receive the signals through queued connections.
 class PollingWorker : public QObject
@@ -46,10 +54,13 @@ public slots:
     // Replaces the current probe, if there is one.
     void start(const ProbeFactory &createProbe);
     void stop();
+    // 0 reads as fast as possible.
     void setInterval(int milliseconds);
     void setPaused(bool paused);
-    // What to read in every round.
-    void setRanges(const std::vector<MemoryRange> &ranges);
+    // What to read. With a short interval, only the fast ranges are read in every
+    // round, and everything only often enough for a table that people look at.
+    void setRanges(const std::vector<MemoryRange> &ranges,
+                   const std::vector<MemoryRange> &fastRanges = {});
     // `change` describes the write; it comes back with the result.
     void write(const ValueWrite &write, const QString &change = {});
     // The expected Flash content, see flashContent(). It is compared with the
@@ -59,11 +70,17 @@ public slots:
 signals:
     void probesFound(const std::vector<ProbeInfo> &probes);
     void stateChanged(PollingWorker::State state);
+    // Just before the state changes to Reconnecting.
+    void linkLost(ProbeStatus reason);
+    // Damaged reads that worked the second time, since the last signal. Sent
+    // at once, but not more than once a minute.
+    void readsRepeated(int count);
     void connectFailed(ProbeStatus status);
     // After connecting. `idcode` is 0 for a probe without debug port.
     void targetFound(quint32 idcode, quint32 cpuid);
-    // `time` is in seconds since the worker was created.
-    void snapshotReady(const Snapshot &snapshot, double time);
+    // In the order of time. Several at once when sampling fast, so that the
+    // receiver is not flooded.
+    void samplesReady(const std::vector<Sample> &samples);
     void writeDone(const QString &change);
     void writeFailed(const QString &change, quint32 address, ProbeStatus status);
     // `address` is the first place that differs or cannot be read.
@@ -71,6 +88,12 @@ signals:
 
 private:
     void poll();
+    bool isIdle() const { return m_paused || m_blocks.empty(); }
+    // Sets the time between rounds for the current state.
+    void updateTimer();
+    // Whether the next round is due; waits for it if it is near.
+    bool waitForRound();
+    void sendSamples();
     void setState(State state);
     void startProgramCheck();
     // Compares one piece, so that polling goes on in between.
@@ -81,9 +104,14 @@ private:
     ProbeStatus writeBytes(const ValueWrite &write);
     // Handles a lost link; returns true if that was the reason.
     bool handleLinkLoss(ProbeStatus status);
+    void reportRepeatedReads();
 
     std::unique_ptr<IProbe> m_probe;
     std::vector<MemoryRange> m_blocks;
+    std::vector<MemoryRange> m_fastBlocks;
+    std::vector<Sample> m_samples; // not sent yet
+    std::optional<qint64> m_lastSent;     // both in milliseconds of m_clock
+    std::optional<qint64> m_lastComplete;
     QTimer m_timer;
     std::vector<MemoryRegion> m_program;
     QTimer m_checkTimer; // runs while the program is compared
@@ -92,8 +120,11 @@ private:
     std::optional<quint32> m_unreadable;
     QElapsedTimer m_clock;
     int m_interval = 50;
+    qint64 m_nextRound = 0; // in nanoseconds of m_clock, for short intervals
     bool m_paused = false;
     State m_state = State::Disconnected;
+    std::uint32_t m_reportedRepeats = 0;
+    std::optional<qint64> m_lastRepeatReport; // in milliseconds of m_clock
 };
 
 #endif // COLDHEX_WORKER_POLLINGWORKER_H

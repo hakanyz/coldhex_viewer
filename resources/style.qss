@@ -4,6 +4,8 @@ QMenuBar::item:selected, QMenu::item:selected { background: #2F4F73; }
 QMenu { background: #27282C; border: 1px solid #45494A; padding: 3px; }
 QMenu::item { padding: 5px 24px 5px 24px; }
 QMenu::item:disabled { color: #6B6E73; }
+QMenu::icon { padding: 2px; }
+QMenu::icon:checked { background: #2F4F73; border: 1px solid #4FA3E0; border-radius: 3px; }
 QMenu::separator { height: 1px; background: #3C3F41; margin: 3px 6px; }
 
 QToolBar { background: #27282C; border: none; border-bottom: 1px solid #18191B; padding: 4px; spacing: 4px; }
