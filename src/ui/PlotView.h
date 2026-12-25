@@ -33,6 +33,16 @@ public:
 
     // Separate graphs, or all variables in one graph with a common scale.
     void setSeparate(bool separate);
+    bool isSeparate() const { return m_separate; }
+
+    // The separate graphs, from top to bottom.
+    struct Graph
+    {
+        std::vector<int> seriesIds{};
+        std::optional<ValueRange> fixedRange{};
+    };
+    const std::vector<Graph> &graphs() const { return m_graphs; }
+    void setGraphs(std::vector<Graph> graphs);
 
     // Among the separate graphs: moves all variables of the first graph to the
     // second one, or gives a variable a graph of its own. The graphs are named
@@ -66,11 +76,6 @@ protected:
     void contextMenuEvent(QContextMenuEvent *event) override;
 
 private:
-    struct Graph
-    {
-        std::vector<int> seriesIds{};
-        std::optional<ValueRange> fixedRange{};
-    };
     struct Lane
     {
         int scaleId = CommonScale;
@@ -113,7 +118,7 @@ private:
     double m_span = 10;
     std::optional<double> m_fixedEnd;
     bool m_separate = true;
-    std::vector<Graph> m_graphs; // the separate graphs, from top to bottom
+    std::vector<Graph> m_graphs;
     std::optional<ValueRange> m_commonRange;
     std::optional<int> m_cursorX;
     std::optional<int> m_highlighted; // id of the variable

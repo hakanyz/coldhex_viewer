@@ -22,6 +22,9 @@ public:
 
     bool isFolded() const { return m_folded; }
     void setFolded(bool folded);
+    // The height while it is open.
+    int openHeight() const { return m_folded ? m_openHeight : height(); }
+    void setOpenHeight(int height) { m_openHeight = height; }
     // For a menu; checked while the console is open.
     QAction *openAction() const { return m_openAction; }
 

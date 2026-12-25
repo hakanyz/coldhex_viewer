@@ -20,6 +20,8 @@
 #include <QPersistentModelIndex>
 #include <QStyledItemDelegate>
 
+#include <algorithm>
+
 namespace {
 
 class WatchDelegate : public QStyledItemDelegate
@@ -352,6 +354,28 @@ void WatchView::fillPlotStyleMenu(QMenu *menu, const QModelIndex &index)
         style.marker = marker;
         add(menu, markerGroup, text, style, [marker = marker](PlotStyle &s) { s.marker = marker; });
     }
+}
+
+QJsonArray WatchView::saveExpandedRows()
+{
+    m_expanded.clear();
+    saveExpanded({});
+    QList<QStringList> paths = m_expanded.values();
+    std::sort(paths.begin(), paths.end()); // a set has no fixed order
+    QJsonArray rows;
+    for (const QStringList &path : paths) {
+        rows.append(QJsonArray::fromStringList(path));
+    }
+    return rows;
+}
+
+void WatchView::restoreExpandedRows(const QJsonArray &rows)
+{
+    m_expanded.clear();
+    for (const QJsonValue &row : rows) {
+        m_expanded.insert(row.toVariant().toStringList());
+    }
+    restoreExpanded({});
 }
 
 void WatchView::saveExpanded(const QModelIndex &parent)

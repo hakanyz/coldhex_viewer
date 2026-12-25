@@ -141,6 +141,17 @@ std::optional<ValueRange> PlotView::fixedRange(int scaleId) const
     return graph ? m_graphs[*graph].fixedRange : std::nullopt;
 }
 
+void PlotView::setGraphs(std::vector<Graph> graphs)
+{
+    for (Graph &graph : graphs) {
+        if (graph.fixedRange && !isDrawable(*graph.fixedRange)) {
+            graph.fixedRange.reset();
+        }
+    }
+    m_graphs = std::move(graphs);
+    refresh();
+}
+
 void PlotView::joinGraphs(int seriesId, int targetSeriesId)
 {
     const auto from = graphOf(seriesId);

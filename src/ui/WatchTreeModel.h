@@ -10,8 +10,11 @@
 
 #include <QAbstractItemModel>
 #include <QElapsedTimer>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QTimer>
 
+#include <map>
 #include <memory>
 
 // The watched variables with their members and latest values.
@@ -34,6 +37,12 @@ public:
     // Forgets all variables, for a different program.
     void clear();
     std::shared_ptr<const ElfSymbols> symbols() const { return m_symbols; }
+
+    // The rows with their formats and plots, but without values. The plot ids are
+    // new after restoring; the result tells the new one for each saved one. A
+    // file must be open.
+    QJsonArray saveRows() const;
+    std::map<int, int> restoreRows(const QJsonArray &rows);
 
     // Returns the row of the variable, also if it was already there.
     QModelIndex addVariable(const Variable &variable);
@@ -131,7 +140,12 @@ private:
                                      const Item &item) const;
     void updateCalculation(Item &item, const std::vector<MemoryBlock> &blocks, qint64 now);
     void highlight(Item &item, qint64 now);
-    void copyState(const Item &from, Item &to) const;
+    // What the user changed in this row and below, compared to a new row.
+    QJsonObject stateOf(const Item &item) const;
+    void applyState(Item &item, const QJsonObject &state) const;
+    NumberFormat defaultFormat(const Item &item) const;
+    // Replaces all rows by saved ones, for the current symbols.
+    void buildRows(const QJsonArray &rows);
     void collectPlotted();
     void collectPlotted(Item &item);
     QString plotName(const Item &item) const;

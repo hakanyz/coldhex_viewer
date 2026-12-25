@@ -1,6 +1,7 @@
 #ifndef COLDHEX_UI_WATCHVIEW_H
 #define COLDHEX_UI_WATCHVIEW_H
 
+#include <QJsonArray>
 #include <QSet>
 #include <QTimer>
 #include <QTreeView>
@@ -24,6 +25,9 @@ public:
     void addExpression();
     // Opens the menu for the line of a plotted row.
     void showPlotStyleMenu(const QModelIndex &index, const QPoint &globalPosition);
+
+    QJsonArray saveExpandedRows();
+    void restoreExpandedRows(const QJsonArray &rows);
 
 signals:
     void visibleRowsChanged();

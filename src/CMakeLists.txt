@@ -59,6 +59,8 @@ add_library(coldhex_ui STATIC
     ui/PlotStyle.h
     ui/PlotView.cpp
     ui/PlotView.h
+    ui/SettingsStore.cpp
+    ui/SettingsStore.h
     ui/SymbolListModel.cpp
     ui/SymbolListModel.h
     ui/Theme.cpp
