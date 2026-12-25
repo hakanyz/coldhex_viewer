@@ -8,6 +8,7 @@ and in graphs.
 
 - Loads the variables from firmware with debug information (`.elf`, `.axf`,
   `.out`): structures, arrays, enumerations and bit fields
+- Shows `char` arrays as text
 - Changes values while the program runs, and confirms each change
 - Calculated rows, such as `error = g_motor.target - g_motor.speed`
 - Live graphs with shared or separate scales, line styles and markers, and
