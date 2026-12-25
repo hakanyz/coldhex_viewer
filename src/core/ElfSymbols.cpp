@@ -11,6 +11,13 @@ auto breakpointKey(const LineMapping &mapping)
     return std::make_tuple(mapping.location.file, mapping.location.line, mapping.address);
 }
 
+bool isSameName(std::string_view a, std::string_view b)
+{
+    const auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c; };
+    return std::equal(a.begin(), a.end(), b.begin(), b.end(),
+                      [&](char x, char y) { return lower(x) == lower(y); });
+}
+
 } // namespace
 
 ElfSymbols::ElfSymbols(std::vector<TypeInfo> types, std::vector<Variable> variables,
@@ -56,7 +63,7 @@ std::optional<VariableNode> ElfSymbols::findPath(std::string_view path) const
     std::size_t end = std::min(path.find_first_of(".["), path.size());
     const Variable *variable = findVariable(path.substr(0, end));
     if (!variable) {
-        return std::nullopt;
+        return findRegister(path);
     }
     std::optional<VariableNode> node = variable->node;
     while (node && end < path.size()) {
@@ -78,6 +85,100 @@ std::optional<VariableNode> ElfSymbols::findPath(std::string_view path) const
         ++end; // the closing bracket
     }
     return node;
+}
+
+ElfSymbols ElfSymbols::withRegisters(const std::vector<Peripheral> &peripherals) const
+{
+    ElfSymbols result = *this;
+    const auto addType = [&result](TypeInfo type) {
+        result.m_types.push_back(std::move(type));
+        return static_cast<TypeId>(result.m_types.size() - 1);
+    };
+    // Most fields are plain numbers, so these types are shared.
+    std::vector<TypeId> numbers(9, 0);
+    for (const std::uint32_t size : {1, 2, 4, 8}) {
+        numbers[size] = addType(
+            {.kind = TypeKind::UnsignedInt, .name = "bits", .size = size});
+    }
+
+    result.m_registers.clear();
+    for (const Peripheral &peripheral : peripherals) {
+        for (const Register &reg : peripheral.registers) {
+            TypeInfo type{.kind = TypeKind::UnsignedInt,
+                          .name = "register",
+                          .size = reg.size,
+                          .isRegister = true,
+                          .isWriteOnly = reg.isWriteOnly,
+                          .hasReadEffect = reg.hasReadEffect};
+            for (const RegisterField &field : reg.fields) {
+                TypeId fieldType = numbers.at(reg.size);
+                if (!field.values.empty()) {
+                    fieldType = addType({.kind = TypeKind::Enum,
+                                         .name = "bits",
+                                         .size = reg.size,
+                                         .enumerators = field.values});
+                }
+                type.members.push_back(
+                    {.name = field.name,
+                     .type = fieldType,
+                     .offset = field.firstBit / 8,
+                     .bitOffset = static_cast<std::uint8_t>(field.firstBit % 8),
+                     .bitSize = static_cast<std::uint8_t>(field.bitCount)});
+            }
+            const TypeId id = addType(std::move(type));
+            result.m_registers.push_back({.name = peripheral.name + '.' + reg.name,
+                                          .address = reg.address,
+                                          .type = id,
+                                          .registerAddress = reg.address,
+                                          .registerSize = reg.size,
+                                          .registerType = id});
+        }
+    }
+    std::stable_sort(result.m_registers.begin(), result.m_registers.end(),
+                     [](const VariableNode &a, const VariableNode &b) { return a.name < b.name; });
+    return result;
+}
+
+std::optional<VariableNode> ElfSymbols::findRegister(std::string_view path) const
+{
+    const auto named = [this](std::string_view name) -> const VariableNode * {
+        const auto it = std::lower_bound(
+            m_registers.begin(), m_registers.end(), name,
+            [](const VariableNode &node, std::string_view key) { return node.name < key; });
+        if (it != m_registers.end() && it->name == name) {
+            return &*it;
+        }
+        const auto similar
+            = std::find_if(m_registers.begin(), m_registers.end(),
+                           [&](const VariableNode &node) { return isSameName(node.name, name); });
+        return similar != m_registers.end() ? &*similar : nullptr;
+    };
+    if (const VariableNode *node = named(path)) {
+        return *node;
+    }
+    const std::size_t dot = path.rfind('.');
+    const VariableNode *node
+        = dot != std::string_view::npos ? named(path.substr(0, dot)) : nullptr;
+    if (!node) {
+        return std::nullopt;
+    }
+    const std::vector<Member> &fields = type(node->type).members;
+    for (std::uint32_t i = 0; i < fields.size(); ++i) {
+        if (isSameName(fields[i].name, path.substr(dot + 1))) {
+            return child(*node, i);
+        }
+    }
+    return std::nullopt;
+}
+
+const VariableNode *ElfSymbols::firstRegisterOf(std::string_view peripheral) const
+{
+    const auto it = std::find_if(
+        m_registers.begin(), m_registers.end(), [&](const VariableNode &node) {
+            const std::string_view name = node.name;
+            return isSameName(name.substr(0, name.find('.')), peripheral);
+        });
+    return it != m_registers.end() ? &*it : nullptr;
 }
 
 std::optional<VariableNode> ElfSymbols::findMember(const VariableNode &node,
@@ -124,7 +225,10 @@ VariableNode ElfSymbols::child(const VariableNode &node, std::uint32_t index) co
             .address = node.address + member.offset,
             .type = member.type,
             .bitOffset = member.bitOffset,
-            .bitSize = member.bitSize};
+            .bitSize = member.bitSize,
+            .registerAddress = node.registerAddress,
+            .registerSize = node.registerSize,
+            .registerType = node.registerType};
 }
 
 std::optional<SourceLocation> ElfSymbols::locationOf(std::uint32_t address) const

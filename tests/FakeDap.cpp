@@ -300,6 +300,7 @@ void FakeDap::accessMemory(bool read, std::uint32_t &data)
     ProbeStatus status = ProbeStatus::BusFault;
     if (read) {
         std::uint32_t word = 0;
+        m_settings.reads.emplace_back(m_tar, size);
         status = m_memory.readMem32(m_tar & ~3u, {&word, 1});
         m_readBuffer = word;
     } else {

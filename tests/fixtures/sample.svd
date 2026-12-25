@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- An invented chip with one example of everything the reader understands. -->
+<device schemaVersion="1.3">
+  <name>SAMPLE</name>
+  <size>32</size>
+  <access>read-write</access>
+  <peripherals>
+    <peripheral>
+      <name>PORTA</name>
+      <description>General purpose
+        pins</description>
+      <baseAddress>0x40020000</baseAddress>
+      <registers>
+        <register>
+          <name>MODE</name>
+          <addressOffset>0x0</addressOffset>
+          <fields>
+            <field>
+              <dim>4</dim><dimIncrement>2</dimIncrement>
+              <name>M%s</name>
+              <bitOffset>0</bitOffset><bitWidth>2</bitWidth>
+              <enumeratedValues>
+                <name>MODES</name>
+                <enumeratedValue><name>INPUT</name><value>0</value></enumeratedValue>
+                <enumeratedValue><name>OUTPUT</name><value>#01</value></enumeratedValue>
+                <enumeratedValue><name>ANALOG</name><value>0x3</value></enumeratedValue>
+              </enumeratedValues>
+            </field>
+            <field>
+              <name>LAST</name><lsb>30</lsb><msb>31</msb>
+              <enumeratedValues derivedFrom="MODES"/>
+            </field>
+          </fields>
+        </register>
+        <register>
+          <name>IN</name>
+          <description>Input levels</description>
+          <addressOffset>0x10</addressOffset>
+          <access>read-only</access>
+          <fields>
+            <field><name>P5</name><bitRange>[5:5]</bitRange></field>
+            <field><name>P0</name><bitOffset>0</bitOffset></field>
+            <field><name>HIGH</name><bitRange>[15:8]</bitRange></field>
+            <field><name>TOO_HIGH</name><bitOffset>40</bitOffset></field>
+          </fields>
+        </register>
+        <register>
+          <name>SET</name>
+          <addressOffset>0x18</addressOffset>
+          <access>write-only</access>
+        </register>
+        <register derivedFrom="IN"><name>IN2</name><addressOffset>0x20</addressOffset></register>
+      </registers>
+    </peripheral>
+    <peripheral derivedFrom="PORTA">
+      <name>PORTB</name>
+      <baseAddress>0x40020400</baseAddress>
+    </peripheral>
+    <peripheral>
+      <name>SERIAL</name>
+      <baseAddress>0x40011000</baseAddress>
+      <size>8</size>
+      <registers>
+        <register><name>STATUS</name><addressOffset>4</addressOffset></register>
+        <register>
+          <name>DATA</name><addressOffset>5</addressOffset>
+          <fields><field><name>BYTE</name><bitOffset>0</bitOffset><bitWidth>8</bitWidth>
+            <readAction>modifyExternal</readAction></field></fields>
+        </register>
+        <register><name>BAUD</name><addressOffset>6</addressOffset><size>0x10</size></register>
+        <register><name>ODD</name><addressOffset>9</addressOffset><size>16</size></register>
+      </registers>
+    </peripheral>
+    <peripheral>
+      <name>DMA</name>
+      <baseAddress>0x40026000</baseAddress>
+      <registers>
+        <cluster>
+          <dim>2</dim><dimIncrement>0x20</dimIncrement>
+          <name>CH[%s]</name><addressOffset>0x100</addressOffset>
+          <register>
+            <dim>2</dim><dimIncrement>4</dimIncrement><dimIndex>A-B</dimIndex>
+            <name>BUF%s</name><addressOffset>8</addressOffset>
+          </register>
+        </cluster>
+      </registers>
+    </peripheral>
+    <peripheral derivedFrom="NOBODY"><name>LOST</name></peripheral>
+    <peripheral derivedFrom="LOOP"><name>LOOP</name><baseAddress>1</baseAddress></peripheral>
+  </peripherals>
+</device>

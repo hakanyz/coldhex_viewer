@@ -2,6 +2,7 @@
 #define COLDHEX_CORE_ELFSYMBOLS_H
 
 #include "core/Memory.h"
+#include "core/Registers.h"
 #include "core/Types.h"
 
 #include <optional>
@@ -27,13 +28,22 @@ public:
                std::vector<std::string> sourceFiles, std::vector<LineRow> rows,
                std::vector<MemoryRegion> regions);
 
+    // The same program with the registers of its chip, as "PERIPHERAL.REGISTER".
+    ElfSymbols withRegisters(const std::vector<Peripheral> &peripherals) const;
+    // The first register if this is the name of a peripheral, otherwise nullptr.
+    const VariableNode *firstRegisterOf(std::string_view peripheral) const;
+    // All registers with their full names, sorted.
+    const std::vector<VariableNode> &registers() const { return m_registers; }
+
     // Sorted by name.
     const std::vector<Variable> &variables() const { return m_variables; }
     // The first variable with this name, or nullptr.
     const Variable *findVariable(std::string_view name) const;
 
     // Follows a path such as "ns::object.member[2]". Members of anonymous
-    // structs and of base classes are found without naming these.
+    // structs and of base classes are found without naming these. Also finds
+    // "PERIPHERAL.REGISTER.FIELD", where capital letters do not matter; a
+    // variable with the same name goes first.
     std::optional<VariableNode> findPath(std::string_view path) const;
 
     const TypeInfo &type(TypeId id) const { return m_types.at(id); }
@@ -57,10 +67,12 @@ public:
     std::optional<LineMapping> breakpointFor(SourceLocation location) const;
 
 private:
+    std::optional<VariableNode> findRegister(std::string_view path) const;
     std::optional<VariableNode> findMember(const VariableNode &node, std::string_view name) const;
 
     std::vector<TypeInfo> m_types;
     std::vector<Variable> m_variables;
+    std::vector<VariableNode> m_registers; // full names, sorted
     std::vector<std::string> m_sourceFiles;
     std::vector<LineRow> m_rows;             // by address
     std::vector<LineMapping> m_breakpoints;  // by file, line, address

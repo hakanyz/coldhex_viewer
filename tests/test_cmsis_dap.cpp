@@ -22,6 +22,8 @@ private slots:
     void scatteredReadsShareAPacket();
     void badAddressAffectsItsBlockOnly_data();
     void badAddressAffectsItsBlockOnly();
+    void readsRegistersWithTheirSize_data();
+    void readsRegistersWithTheirSize();
     void writesEverySize();
     void readingNeverWrites();
     void rejectedWriteIsReported();
@@ -189,6 +191,70 @@ void TestCmsisDap::badAddressAffectsItsBlockOnly()
     }
     QCOMPARE(blocks.back().status, ProbeStatus::BusFault);
     QVERIFY(probe->isConnected());
+}
+
+void TestCmsisDap::readsRegistersWithTheirSize_data()
+{
+    QTest::addColumn<int>("packetSize");
+    QTest::addColumn<int>("disturbedAt"); // -1: never
+    for (const int size : {64, 512}) {
+        for (int at = -1; at < 60; at += 3) {
+            QTest::addRow("%d bytes, %d", size, at) << size << at;
+        }
+    }
+}
+
+void TestCmsisDap::readsRegistersWithTheirSize()
+{
+    QFETCH(int, packetSize);
+    QFETCH(int, disturbedAt);
+    m_settings.packetSize = std::size_t(packetSize);
+    const auto probe = makeProbe();
+    QCOMPARE(probe->connect(), ProbeStatus::Ok);
+    QCOMPARE(m_memory->writeMem32(Ram + 0x20, 0x44332211), ProbeStatus::Ok);
+
+    struct Case
+    {
+        std::uint32_t address;
+        std::uint32_t size;
+        std::uint32_t value;
+    };
+    const std::vector<Case> cases{{Ram, 4, Ram},          {Ram + 0x20, 1, 0x11},
+                                  {Ram + 0x21, 1, 0x22},  {Ram + 0x23, 1, 0x44},
+                                  {0x60000000, 1, 0},     {Ram + 0x22, 2, 0x4433},
+                                  {Ram + 0x20, 2, 0x2211}, {Ram + 0x40, 4, Ram + 0x40},
+                                  {Ram + 0x21, 2, 0}};
+    std::vector<std::uint32_t> words(cases.size());
+    std::vector<BlockRead> blocks;
+    for (std::size_t i = 0; i < cases.size(); ++i) {
+        blocks.push_back({.address = cases[i].address, .words = {&words[i], 1},
+                          .accessSize = cases[i].size});
+    }
+    m_settings.reads.clear();
+    if (disturbedAt >= 0) {
+        m_settings.skipAccesses = disturbedAt;
+        m_settings.disturbed = 1;
+    }
+    QCOMPARE(probe->readBlocks(blocks), ProbeStatus::Ok);
+    m_settings.disturbed = 0;
+    for (std::size_t i = 0; i < cases.size(); ++i) {
+        const ProbeStatus expected = i == 4 ? ProbeStatus::BusFault
+            : i == 8                        ? ProbeStatus::Misaligned
+                                            : ProbeStatus::Ok;
+        QCOMPARE(blocks[i].status, expected);
+        if (expected == ProbeStatus::Ok) {
+            QCOMPARE(words[i], cases[i].value);
+        }
+    }
+    // Nothing beside the registers was touched, not even with a bad line.
+    for (const auto &read : m_settings.reads) {
+        QVERIFY(std::any_of(cases.begin(), cases.end(), [&](const Case &item) {
+            return item.address == read.first && item.size == read.second;
+        }));
+    }
+    std::array<std::uint32_t, 2> after{};
+    QCOMPARE(probe->readMem32(Ram + 0x40, after), ProbeStatus::Ok);
+    QCOMPARE(after[1], Ram + 0x44); // the size is back to 32 bits
 }
 
 void TestCmsisDap::writesEverySize()

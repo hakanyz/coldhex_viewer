@@ -16,6 +16,14 @@ QString fromStd(const std::string &text)
     return QString::fromStdString(text);
 }
 
+// A register is always read as a whole, with its own size.
+MemoryRange rangeOf(const VariableNode &node, std::uint32_t size)
+{
+    return node.registerSize == 0
+        ? MemoryRange{node.address, size}
+        : MemoryRange{node.registerAddress, node.registerSize, std::min(node.registerSize, 4u)};
+}
+
 constexpr double Nan = std::numeric_limits<double>::quiet_NaN();
 
 // Names in the saved rows
@@ -34,6 +42,7 @@ constexpr QLatin1String MarkerKey("marker");
 constexpr QLatin1String ChildrenKey("children");
 constexpr QLatin1String RowKey("row");
 constexpr QLatin1String GroupKey("group");
+constexpr QLatin1String ReadKey("read");
 
 } // namespace
 
@@ -79,6 +88,8 @@ struct WatchTreeModel::Item
     std::vector<std::uint8_t> bytes{}; // latest value, empty if none
     bool failed = false;               // the address could not be read
     qint64 changedAt = -1;             // -1: not highlighted
+
+    bool readAllowed = false; // see needsPermission()
 
     int plotId = -1; // -1: not plotted
     PlotStyle plotStyle{};
@@ -269,8 +280,12 @@ void WatchTreeModel::resolve(Item &root, const Variable *variable)
 
 NumberFormat WatchTreeModel::defaultFormat(const Item &item) const
 {
-    if (!item.calculation && !item.isGroup && typeOf(item).kind == TypeKind::Pointer) {
+    if (!item.calculation && !item.isGroup
+        && (typeOf(item).kind == TypeKind::Pointer || typeOf(item).isRegister)) {
         return NumberFormat::Hex;
+    }
+    if (item.parent && typeOf(*item.parent).isRegister) {
+        return NumberFormat::Dec;
     }
     return item.parent ? item.parent->format : NumberFormat::Dec;
 }
@@ -283,6 +298,9 @@ QJsonObject WatchTreeModel::stateOf(const Item &item) const
     QJsonObject state;
     if (item.format != defaultFormat(item)) {
         state[FormatKey] = static_cast<int>(item.format);
+    }
+    if (item.readAllowed) {
+        state[ReadKey] = true;
     }
     if (item.plotId >= 0) {
         state[PlotKey] = item.plotId;
@@ -328,6 +346,7 @@ void WatchTreeModel::applyState(Item &item, const QJsonObject &state) const
     if (state.contains(FormatKey)) {
         item.format = static_cast<NumberFormat>(number(FormatKey, 2));
     }
+    item.readAllowed = state[ReadKey].toBool();
     item.plotId = state[PlotKey].toInt(-1);
     if (const QColor color(state[ColorKey].toString()); color.isValid()) {
         item.plotStyle.color = color;
@@ -378,6 +397,20 @@ QModelIndex WatchTreeModel::addVariable(const Variable &variable)
 
 QModelIndex WatchTreeModel::addExpression(const QString &source)
 {
+    // Not as a whole: reading all registers of a serial port, for example, would
+    // take received bytes away from the program.
+    QString peripheral = source.trimmed();
+    if (peripheral.endsWith(QLatin1Char('.'))) {
+        peripheral.chop(1);
+    }
+    if (m_symbols && !m_symbols->findPath(peripheral.toStdString())) {
+        if (const VariableNode *example = m_symbols->firstRegisterOf(peripheral.toStdString())) {
+            emit expressionRejected(tr("%1 is a peripheral. Add one of its registers, such as %2.")
+                                        .arg(peripheral, fromStd(example->name)));
+            return {};
+        }
+    }
+
     auto calculation = std::make_unique<Calculation>();
     QString reason = parseCalculation(source, *calculation);
     if (reason.isEmpty()) {
@@ -403,9 +436,13 @@ QModelIndex WatchTreeModel::addExpression(const QString &source)
 
 QModelIndex WatchTreeModel::addPath(const std::string &path, const std::string &name)
 {
-    if (!m_symbols->findPath(path)) {
+    const std::optional<VariableNode> node = m_symbols->findPath(path);
+    if (!node) {
         emit expressionRejected(tr("%1 not found").arg(fromStd(path)));
         return {};
+    }
+    if (m_symbols->type(node->type).isRegister && node->name != path) {
+        return addPath(node->name, name == path ? node->name : name); // as the vendor writes it
     }
     if (const Variable *variable = m_symbols->findVariable(path); variable && name == path) {
         return addVariable(*variable); // the same as choosing it in the list
@@ -432,9 +469,11 @@ void WatchTreeModel::resolvePath(Item &root) const
     const std::string name = std::move(root.node.name);
     root.node = *node;
     root.node.name = name;
-    root.writable
-        = m_symbols->findVariable(root.path.substr(0, root.path.find_first_of(".[")))->writable;
-    if (typeOf(root).kind == TypeKind::Pointer) {
+    const Variable *variable
+        = m_symbols->findVariable(root.path.substr(0, root.path.find_first_of(".[")));
+    // A wrong bit in a register can start a motor, so registers are only read.
+    root.writable = variable && variable->writable;
+    if (typeOf(root).kind == TypeKind::Pointer || typeOf(root).isRegister) {
         root.format = NumberFormat::Hex;
     }
 }
@@ -504,6 +543,8 @@ bool WatchTreeModel::resolveCalculation(Calculation &calculation) const
             calculation.problem = tr("%1 not found").arg(fromStd(path));
         } else if (!isNumeric(m_symbols->type(node->type))) {
             calculation.problem = tr("%1 is not a number").arg(fromStd(path));
+        } else if (!registerProblem(*node, false).isEmpty()) {
+            calculation.problem = tr("%1 cannot be used, reading it changes it").arg(fromStd(path));
         } else {
             calculation.inputs.push_back(*node);
             continue;
@@ -541,17 +582,17 @@ QString WatchTreeModel::expressionName(const QModelIndex &index) const
 bool WatchTreeModel::hasReadableValue(const Item &item) const
 {
     return item.calculation ? item.calculation->problem.isEmpty()
-                            : isLeaf(item) || isText(item);
+                            : isText(item) || (isLeaf(item) && registerProblem(item).isEmpty());
 }
 
 void WatchTreeModel::appendRanges(const Item &item, std::vector<MemoryRange> &ranges) const
 {
     if (!item.calculation) {
-        ranges.push_back({item.node.address, readSize(item)});
+        ranges.push_back(rangeOf(item.node, readSize(item)));
         return;
     }
     for (const VariableNode &input : item.calculation->inputs) {
-        ranges.push_back({input.address, valueSize(m_symbols->type(input.type), input)});
+        ranges.push_back(rangeOf(input, valueSize(m_symbols->type(input.type), input)));
     }
 }
 
@@ -722,7 +763,8 @@ void WatchTreeModel::collectPlotted(Item &item)
 {
     // After a rebuild the type may be a different one.
     if (item.plotId >= 0
-        && (item.calculation || (isLeaf(item) && isNumeric(typeOf(item))))) {
+        && (item.calculation
+            || (isLeaf(item) && hasReadableValue(item) && isNumeric(typeOf(item))))) {
         m_plotted.push_back(&item);
     }
     for (const std::unique_ptr<Item> &child : item.children) {
@@ -733,7 +775,49 @@ void WatchTreeModel::collectPlotted(Item &item)
 bool WatchTreeModel::isPlottable(const QModelIndex &index) const
 {
     const Item *item = itemAt(index);
-    return item && (item->calculation || (isLeaf(*item) && isNumeric(typeOf(*item))));
+    return item
+        && (item->calculation
+            || (isLeaf(*item) && hasReadableValue(*item) && isNumeric(typeOf(*item))));
+}
+
+QString WatchTreeModel::registerProblem(const VariableNode &node, bool isAllowed) const
+{
+    if (node.registerSize == 0) {
+        return {};
+    }
+    const TypeInfo &type = m_symbols->type(node.registerType);
+    if (type.isWriteOnly) {
+        return tr("<can only be written>");
+    }
+    return type.hasReadEffect && !isAllowed ? tr("<reading changes it>") : QString();
+}
+
+QString WatchTreeModel::registerProblem(const Item &item) const
+{
+    // The fields are read together with their register.
+    const bool isAllowed = item.readAllowed || (item.parent && item.parent->readAllowed);
+    return item.resolved ? registerProblem(item.node, isAllowed) : QString();
+}
+
+bool WatchTreeModel::needsPermission(const QModelIndex &index) const
+{
+    const Item *item = itemAt(index);
+    return item && !item->calculation && !registerProblem(*item).isEmpty()
+        && registerProblem(item->node, true).isEmpty();
+}
+
+void WatchTreeModel::allowReading(const QModelIndex &index)
+{
+    if (!needsPermission(index)) {
+        return;
+    }
+    Item *item = itemAt(index);
+    if (item->parent) {
+        item = item->parent;
+    }
+    item->readAllowed = true;
+    emit dataChanged(indexOf(*item, NameColumn), indexOf(*item, PlotColumn));
+    emit readsChanged();
 }
 
 void WatchTreeModel::setPlotted(const QModelIndex &index, bool plotted)
@@ -965,9 +1049,7 @@ void WatchTreeModel::createChildren(Item &item) const
                 = static_cast<std::uint32_t>(std::min<std::uint64_t>(groupSize, count - first));
         } else {
             child->node = m_symbols->child(item.node, item.firstElement + first);
-            if (typeOf(*child).kind == TypeKind::Pointer) {
-                child->format = NumberFormat::Hex;
-            }
+            child->format = defaultFormat(*child);
         }
         item.children.push_back(std::move(child));
     }
@@ -1060,6 +1142,9 @@ QString WatchTreeModel::valueText(const Item &item) const
     if (!isLeaf(item)) {
         return QStringLiteral("{...}");
     }
+    if (const QString problem = registerProblem(item); !problem.isEmpty()) {
+        return problem;
+    }
     if (item.failed) {
         return tr("<cannot read>");
     }
@@ -1122,6 +1207,13 @@ QVariant WatchTreeModel::data(const QModelIndex &index, int role) const
                 return {};
             }
             const QString name = fromStd(typeOf(item).name);
+            if (item.node.registerSize != 0 && !typeOf(item).isRegister) {
+                const std::uint32_t first
+                    = (item.node.address - item.node.registerAddress) * 8 + item.node.bitOffset;
+                return item.node.bitSize == 1
+                    ? tr("bit %1").arg(first)
+                    : tr("bits %1 to %2").arg(first + item.node.bitSize - 1).arg(first);
+            }
             return item.node.bitSize ? QStringLiteral("%1 : %2").arg(name).arg(item.node.bitSize)
                                      : name;
         }
@@ -1129,7 +1221,9 @@ QVariant WatchTreeModel::data(const QModelIndex &index, int role) const
             if (!item.resolved) {
                 return {};
             }
-            std::uint32_t address = item.node.address;
+            // The bits of a register do not have addresses of their own.
+            std::uint32_t address
+                = item.node.registerSize ? item.node.registerAddress : item.node.address;
             if (item.isGroup) {
                 address += item.firstElement * m_symbols->type(typeOf(item).elementType).size;
             }
@@ -1194,6 +1288,11 @@ QVariant WatchTreeModel::data(const QModelIndex &index, int role) const
         if (item.calculation) {
             return index.column() == ValueColumn ? tr("Calculated, cannot be changed")
                                                  : item.calculation->source;
+        }
+        if (index.column() == ValueColumn && item.resolved && item.node.registerSize != 0) {
+            return needsPermission(index)
+                ? tr("Reading this register changes it. The menu allows reading it anyway.")
+                : tr("Registers are shown, but not changed");
         }
         if (index.column() == ValueColumn && hasReadableValue(item) && !item.writable) {
             return tr("In Flash, read-only");

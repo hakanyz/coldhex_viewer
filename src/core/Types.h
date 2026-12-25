@@ -44,7 +44,11 @@ struct TypeInfo
     std::string name{};
     std::uint32_t size = 0;
     bool isCharacter = false; // "char", but not uint8_t or int8_t
-    std::vector<Member> members{};         // Struct and Union
+    // A register of the chip: a number whose fields are its `members`.
+    bool isRegister = false;
+    bool isWriteOnly = false;   // see Register
+    bool hasReadEffect = false; // see Register
+    std::vector<Member> members{};         // Struct, Union, and registers
     std::vector<Enumerator> enumerators{}; // Enum
     TypeId elementType = 0;                // Array
     std::uint32_t elementCount = 0;        // Array
@@ -60,6 +64,10 @@ struct VariableNode
     TypeId type = 0;
     std::uint8_t bitOffset = 0; // see Member
     std::uint8_t bitSize = 0;
+    // Set for a register and its fields, which are read with this size only.
+    std::uint32_t registerAddress = 0;
+    std::uint32_t registerSize = 0;
+    TypeId registerType = 0;
 };
 
 struct Variable

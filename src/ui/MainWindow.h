@@ -3,9 +3,11 @@
 
 #include "ui/ConsoleDock.h"
 #include "ui/SettingsStore.h"
+#include "worker/ChipDatabase.h"
 #include "worker/ElfLoader.h"
 #include "worker/PollingWorker.h"
 
+#include <QFutureWatcher>
 #include <QMainWindow>
 #include <QThread>
 
@@ -15,8 +17,10 @@ class QLabel;
 class QLineEdit;
 class QSortFilterProxyModel;
 class QSplitter;
+class QTabWidget;
 class QToolButton;
 class QTreeView;
+class RegisterModel;
 class SymbolListModel;
 class WatchTreeModel;
 class WatchView;
@@ -35,6 +39,9 @@ public:
     // from then on, changes are saved in the folder by themselves.
     void useSettings(const QString &folder);
     void openLastElf();
+
+    // The folder with the chips whose registers are known, see ChipDatabase.
+    void useChips(const QString &folder);
 
     QMenu *createPopupMenu() override;
 
@@ -80,6 +87,13 @@ private:
     void saveSettings();
     void saveProgram(); // the watch list and plot of the current program
     void restoreProgram();
+    void restoreRows();
+    // Empty for none.
+    void chooseChip(const QString &chip);
+    void showRegisters();
+    void showUnknownChip(const QString &chip);
+    // The variables of the program, and the registers of the chip.
+    std::shared_ptr<const ElfSymbols> watchSymbols() const;
     void warnAboutDamage(const QString &what);
 
     std::optional<SettingsStore> m_store;
@@ -88,6 +102,13 @@ private:
     QString m_program;   // its watch list is shown; empty until it is restored
     QString m_lastProgram;
     QString m_lastProbe; // the last one that was connected
+
+    using Peripherals = std::shared_ptr<const std::vector<Peripheral>>;
+    ChipDatabase m_chips;
+    QString m_chip; // see chooseChip()
+    Peripherals m_peripherals;
+    QFutureWatcher<Peripherals> m_registerLoader;
+    std::optional<QJsonObject> m_savedProgram; // until it is restored
 
     ElfLoader m_loader;
     std::shared_ptr<const ElfSymbols> m_symbols;
@@ -102,6 +123,8 @@ private:
 
     SymbolListModel *m_symbolModel = nullptr;
     QSortFilterProxyModel *m_symbolFilter = nullptr;
+    RegisterModel *m_registerModel = nullptr;
+    QSortFilterProxyModel *m_registerFilter = nullptr;
     WatchTreeModel *m_watchModel = nullptr;
 
     QAction *m_connectAction = nullptr;
@@ -115,6 +138,11 @@ private:
 
     QLineEdit *m_elfPath = nullptr;
     QLabel *m_elfInfo = nullptr;
+    QLineEdit *m_chipEdit = nullptr;
+    QLabel *m_chipInfo = nullptr;
+    QTabWidget *m_tabs = nullptr;
+    QWidget *m_registerPage = nullptr;
+    QTreeView *m_registerView = nullptr;
     QComboBox *m_probeBox = nullptr;
     QToolButton *m_findButton = nullptr;
     QComboBox *m_speedBox = nullptr;

@@ -3,7 +3,9 @@
 #include "core/CmsisDapProbe.h"
 #include "core/CortexMRegisters.h"
 #include "core/MockProbe.h"
+#include "ui/ChipListModel.h"
 #include "ui/PlotPanel.h"
+#include "ui/RegisterModel.h"
 #include "ui/SymbolListModel.h"
 #include "ui/Theme.h"
 #include "ui/WatchTreeModel.h"
@@ -11,6 +13,8 @@
 
 #include <QApplication>
 #include <QComboBox>
+#include <QCompleter>
+#include <QDir>
 #include <QDockWidget>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -26,10 +30,13 @@
 #include <QSortFilterProxyModel>
 #include <QSplitter>
 #include <QStatusBar>
+#include <QTabWidget>
 #include <QToolBar>
 #include <QToolButton>
+#include <QtConcurrent>
 
 #include <algorithm>
+#include <utility>
 
 namespace {
 
@@ -99,6 +106,8 @@ MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
     , m_symbolModel(new SymbolListModel(this))
     , m_symbolFilter(new QSortFilterProxyModel(this))
+    , m_registerModel(new RegisterModel(this))
+    , m_registerFilter(new QSortFilterProxyModel(this))
     , m_watchModel(new WatchTreeModel(this))
 {
     setWindowTitle(QStringLiteral("ColdHex Viewer"));
@@ -107,6 +116,11 @@ MainWindow::MainWindow(QWidget *parent)
 
     m_symbolFilter->setSourceModel(m_symbolModel);
     m_symbolFilter->setFilterCaseSensitivity(Qt::CaseInsensitive);
+    m_registerFilter->setSourceModel(m_registerModel);
+    m_registerFilter->setFilterCaseSensitivity(Qt::CaseInsensitive);
+    // The name of a peripheral shows all of its registers.
+    m_registerFilter->setRecursiveFilteringEnabled(true);
+    m_registerFilter->setAutoAcceptChildRows(true);
 
     createActions();
     createSettingsDock();
@@ -117,6 +131,8 @@ MainWindow::MainWindow(QWidget *parent)
 
     connect(&m_loader, &ElfLoader::loaded, this, &MainWindow::showSymbols);
     connect(&m_loader, &ElfLoader::failed, this, &MainWindow::showElfError);
+    connect(&m_registerLoader, &QFutureWatcher<Peripherals>::finished, this,
+            &MainWindow::showRegisters);
 
     connect(&m_rateTimer, &QTimer::timeout, this, &MainWindow::updateRate);
     m_rateTimer.start(1000);
@@ -214,6 +230,7 @@ void MainWindow::saveProgram()
     }
     const QJsonObject content{
         {QStringLiteral("program"), m_program},
+        {QStringLiteral("chip"), m_chip},
         {QStringLiteral("rows"), m_watchModel->saveRows()},
         {QStringLiteral("expanded"), m_watchView->saveExpandedRows()},
         {QStringLiteral("plot"), m_plotPanel->saveState()},
@@ -223,22 +240,34 @@ void MainWindow::saveProgram()
 
 void MainWindow::restoreProgram()
 {
-    if (!m_store) {
-        return;
-    }
-    m_program = QFileInfo(m_loader.path()).absoluteFilePath();
-    m_lastProgram = m_program;
+    m_lastProgram = QFileInfo(m_loader.path()).absoluteFilePath();
     QJsonObject loaded;
-    switch (m_store->load(SettingsStore::nameFor(m_program), loaded)) {
-    case SettingsStore::Result::Ok:
-        break;
-    case SettingsStore::Result::Missing:
-        return;
-    case SettingsStore::Result::Damaged:
+    if (m_store
+        && m_store->load(SettingsStore::nameFor(m_lastProgram), loaded)
+            == SettingsStore::Result::Damaged) {
         warnAboutDamage(tr("The watch list"));
+    }
+    // The rows can contain registers, so the chip has to be loaded first. Until
+    // then nothing is saved.
+    m_savedProgram = loaded;
+    const QString chip = std::as_const(loaded)[QLatin1String("chip")].toString();
+    if (chip.isEmpty()) {
+        const QSignalBlocker blocker(m_chipEdit);
+        m_chipEdit->clear();
+    }
+    chooseChip(chip);
+}
+
+void MainWindow::restoreRows()
+{
+    if (!m_savedProgram) {
         return;
     }
-    const QJsonObject &content = loaded;
+    const QJsonObject content = *std::exchange(m_savedProgram, std::nullopt);
+    m_program = m_lastProgram;
+    if (content.isEmpty()) {
+        return; // a new program
+    }
     const std::map<int, int> ids
         = m_watchModel->restoreRows(content[QLatin1String("rows")].toArray());
     m_watchView->restoreExpandedRows(content[QLatin1String("expanded")].toArray());
@@ -351,7 +380,7 @@ QMenu *MainWindow::createPopupMenu()
 
 void MainWindow::createSettingsDock()
 {
-    auto *elfGroup = new QGroupBox(tr("ELF File"));
+    auto *elfGroup = new QGroupBox(tr("Project"));
     auto *openButton = new QPushButton(tr("Open"));
     connect(openButton, &QPushButton::clicked, m_openAction, &QAction::trigger);
     m_elfPath = new QLineEdit;
@@ -363,6 +392,30 @@ void MainWindow::createSettingsDock()
     elfLayout->addWidget(openButton, 0, 0);
     elfLayout->addWidget(m_elfPath, 0, 1);
     elfLayout->addWidget(m_elfInfo, 1, 0, 1, 2);
+
+    m_chipEdit = new QLineEdit;
+    m_chipEdit->setObjectName(QStringLiteral("chip"));
+    m_chipEdit->setClearButtonEnabled(true);
+    m_chipEdit->setEnabled(false); // it belongs to a program
+    m_chipEdit->setPlaceholderText(tr("No chip files"));
+    connect(m_chipEdit, &QLineEdit::editingFinished, this, [this] {
+        if (m_chipEdit->text().trimmed() != m_chip) {
+            chooseChip(m_chipEdit->text().trimmed());
+        }
+    });
+    connect(m_chipEdit, &QLineEdit::textChanged, this, [this](const QString &text) {
+        if (text.isEmpty() && !m_chip.isEmpty()) {
+            chooseChip({});
+        }
+    });
+    m_chipInfo = new QLabel;
+    m_chipInfo->setObjectName(QStringLiteral("dim"));
+    m_chipInfo->hide();
+    auto *chipLabel = new QLabel(tr("Chip"));
+    chipLabel->setAlignment(Qt::AlignCenter);
+    elfLayout->addWidget(chipLabel, 2, 0);
+    elfLayout->addWidget(m_chipEdit, 2, 1);
+    elfLayout->addWidget(m_chipInfo, 3, 0, 1, 2);
 
     auto *connectionGroup = new QGroupBox(tr("Connection"));
     m_probeBox = new QComboBox;
@@ -407,7 +460,7 @@ void MainWindow::createSettingsDock()
     connectionLayout->addRow(tr("Speed"), m_speedBox);
     connectionLayout->addRow(tr("Sampling"), m_rateBox);
 
-    auto *variablesGroup = new QGroupBox(tr("Variables"));
+    auto *variablesPage = new QWidget;
     auto *filter = new QLineEdit;
     filter->setObjectName(QStringLiteral("filter"));
     filter->setPlaceholderText(tr("Filter by name"));
@@ -428,15 +481,45 @@ void MainWindow::createSettingsDock()
     connect(m_symbolView->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this] {
         m_addAction->setEnabled(m_symbolView->selectionModel()->hasSelection());
     });
-    auto *variablesLayout = new QVBoxLayout(variablesGroup);
+    auto *variablesLayout = new QVBoxLayout(variablesPage);
     variablesLayout->addWidget(filter);
     variablesLayout->addWidget(m_symbolView);
+
+    auto *registerFilter = new QLineEdit;
+    registerFilter->setObjectName(QStringLiteral("registerFilter"));
+    registerFilter->setPlaceholderText(tr("Filter by name"));
+    registerFilter->setClearButtonEnabled(true);
+    registerFilter->addAction(icon("search"), QLineEdit::LeadingPosition);
+    connect(registerFilter, &QLineEdit::textChanged, m_registerFilter,
+            &QSortFilterProxyModel::setFilterFixedString);
+    m_registerView = new QTreeView;
+    m_registerView->setObjectName(QStringLiteral("registers"));
+    m_registerView->setModel(m_registerFilter);
+    m_registerView->setUniformRowHeights(true);
+    m_registerView->setAlternatingRowColors(true);
+    m_registerView->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    m_registerView->header()->resizeSection(0, 170);
+    connect(m_registerView, &QTreeView::activated, this, &MainWindow::addSelectedVariables);
+    connect(m_registerView->selectionModel(), &QItemSelectionModel::selectionChanged, this,
+            [this] { m_addAction->setEnabled(m_registerView->selectionModel()->hasSelection()); });
+    m_registerPage = new QWidget;
+    auto *registerLayout = new QVBoxLayout(m_registerPage);
+    registerLayout->addWidget(registerFilter);
+    registerLayout->addWidget(m_registerView);
+
+    m_tabs = new QTabWidget;
+    m_tabs->addTab(variablesPage, tr("Variables"));
+    connect(m_tabs, &QTabWidget::currentChanged, this, [this] {
+        const QTreeView *view
+            = m_tabs->currentWidget() == m_registerPage ? m_registerView : m_symbolView;
+        m_addAction->setEnabled(view->selectionModel()->hasSelection());
+    });
 
     auto *panel = new QWidget;
     auto *layout = new QVBoxLayout(panel);
     layout->addWidget(elfGroup);
     layout->addWidget(connectionGroup);
-    layout->addWidget(variablesGroup, 1);
+    layout->addWidget(m_tabs, 1);
 
     auto *dock = new QDockWidget(tr("Target Settings"), this);
     dock->setObjectName(QStringLiteral("settingsDock"));
@@ -585,7 +668,8 @@ void MainWindow::showSymbols(const std::shared_ptr<const ElfSymbols> &symbols, b
     }
     m_symbols = symbols;
     m_symbolModel->setSymbols(symbols);
-    m_watchModel->setSymbols(symbols);
+    m_watchModel->setSymbols(watchSymbols());
+    m_chipEdit->setEnabled(true);
     if (!reloaded) {
         restoreProgram();
     }
@@ -664,8 +748,114 @@ void MainWindow::setPlotWindow(bool ownWindow)
     m_plotPanel->setVisible(!m_watchModel->plottedSeries().empty());
 }
 
+void MainWindow::useChips(const QString &folder)
+{
+    const QString shown = QDir::toNativeSeparators(QDir::cleanPath(folder));
+    if (!m_chips.open(folder)) {
+        log(LogLevel::Warning, tr("The list of chips is damaged: %1").arg(shown));
+    }
+    m_chipEdit->setToolTip(tr("For the names of registers. The chips are in %1").arg(shown));
+    if (m_chips.chips().empty()) {
+        return;
+    }
+    m_chipEdit->setPlaceholderText(tr("Optional, for register names"));
+    auto *completer = new QCompleter(new ChipListModel(m_chips, m_chipEdit), m_chipEdit);
+    completer->setCompletionRole(Qt::EditRole);
+    completer->setCaseSensitivity(Qt::CaseInsensitive);
+    completer->setFilterMode(Qt::MatchContains);
+    completer->setMaxVisibleItems(12);
+    m_chipEdit->setCompleter(completer);
+    connect(completer, qOverload<const QString &>(&QCompleter::activated), this,
+            &MainWindow::chooseChip);
+}
+
+void MainWindow::chooseChip(const QString &chip)
+{
+    const ChipDatabase::Chip *known = m_chips.find(chip);
+    if (!chip.isEmpty() && !known && !m_savedProgram) {
+        showUnknownChip(chip); // and keep the registers of the one before
+        return;
+    }
+    const QString name = known ? known->name : chip;
+    if (name == m_chip) {
+        if (!m_registerLoader.isRunning()) {
+            restoreRows();
+        }
+        return;
+    }
+    m_chip = name;
+    {
+        const QSignalBlocker blocker(m_chipEdit);
+        m_chipEdit->setText(name);
+    }
+    // The result of an earlier choice, if it is still loading, is dropped.
+    m_registerLoader.setFuture(QtConcurrent::run(
+        [chips = m_chips, entry = known ? std::optional(*known) : std::nullopt]() -> Peripherals {
+            return std::make_shared<const std::vector<Peripheral>>(
+                entry ? chips.registersOf(*entry) : std::vector<Peripheral>());
+        }));
+}
+
+void MainWindow::showUnknownChip(const QString &chip)
+{
+    m_chipInfo->setText(m_chips.chips().empty()
+                            ? tr("There are no chip files")
+                            : tr("%1 is not in the list").arg(chip));
+    m_chipInfo->show();
+}
+
+void MainWindow::showRegisters()
+{
+    m_peripherals = m_registerLoader.result();
+    m_registerModel->setPeripherals(m_peripherals);
+    const bool hasRegisters = !m_peripherals->empty();
+    if (hasRegisters && m_tabs->indexOf(m_registerPage) < 0) {
+        m_tabs->addTab(m_registerPage, tr("Registers"));
+    } else if (!hasRegisters) {
+        m_tabs->removeTab(m_tabs->indexOf(m_registerPage));
+    }
+
+    const QString name = m_chipEdit->text();
+    m_chipInfo->setVisible(!m_chip.isEmpty());
+    if (hasRegisters) {
+        m_chipInfo->setText(tr("%1 peripherals").arg(m_peripherals->size()));
+        log(LogLevel::Info, tr("Registers of %1 loaded, %2 peripherals.")
+                                .arg(name)
+                                .arg(m_peripherals->size()));
+    } else if (!m_chip.isEmpty() && !m_chips.find(m_chip)) {
+        showUnknownChip(m_chip); // saved by a version with other chips
+    } else if (!m_chip.isEmpty()) {
+        m_chipInfo->setText(tr("No registers found"));
+        log(LogLevel::Warning, tr("%1 does not describe any registers.").arg(name));
+    }
+
+    if (m_symbols) {
+        m_watchModel->setSymbols(watchSymbols());
+    }
+    restoreRows();
+    if (m_state != PollingWorker::State::Disconnected && isMockSelected()) {
+        connectProbe(); // its memory depends on the chip
+    }
+}
+
+std::shared_ptr<const ElfSymbols> MainWindow::watchSymbols() const
+{
+    return m_peripherals && !m_peripherals->empty()
+        ? std::make_shared<const ElfSymbols>(m_symbols->withRegisters(*m_peripherals))
+        : m_symbols;
+}
+
 void MainWindow::addSelectedVariables()
 {
+    if (m_tabs->currentWidget() == m_registerPage) {
+        for (const QModelIndex &index : m_registerView->selectionModel()->selectedRows()) {
+            const QString path = m_registerModel->pathOf(m_registerFilter->mapToSource(index));
+            if (!path.isEmpty()) {
+                m_watchView->scrollTo(m_watchModel->addExpression(path));
+            }
+        }
+        return;
+    }
     for (const QModelIndex &index : m_symbolView->selectionModel()->selectedRows()) {
         const int row = m_symbolFilter->mapToSource(index).row();
         const QModelIndex added = m_watchModel->addVariable(m_symbolModel->variableAt(row));
@@ -776,10 +966,19 @@ ProbeFactory MainWindow::probeFactory() const
         };
     }
     // The factory runs in the worker thread, so it holds what it needs.
-    return [symbols = m_symbols]() -> std::unique_ptr<IProbe> {
-        return symbols ? std::make_unique<MockProbe>(symbols->memoryRegions(),
-                                                     movingValues(*symbols))
-                       : std::make_unique<MockProbe>();
+    return [symbols = m_symbols, peripherals = m_peripherals]() -> std::unique_ptr<IProbe> {
+        if (!symbols) {
+            return std::make_unique<MockProbe>();
+        }
+        std::vector<MemoryRegion> regions = symbols->memoryRegions();
+        for (const Peripheral &peripheral :
+             peripherals ? *peripherals : std::vector<Peripheral>()) {
+            const Register &last = peripheral.registers.back();
+            regions.push_back({.range = {peripheral.registers.front().address,
+                                         last.address + last.size
+                                             - peripheral.registers.front().address}});
+        }
+        return std::make_unique<MockProbe>(regions, movingValues(*symbols));
     };
 }
 

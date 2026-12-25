@@ -14,6 +14,8 @@ and in graphs.
   export to CSV
 - Samples plotted values up to 1000 times per second and faster, depending on
   the probe
+- Shows and plots the registers of the chip by name, down to single bits, with
+  the SVD file of its vendor
 - Remembers the watch list and graphs of each program
 - Warns when the program in the target is not the loaded file
 - Connects again by itself after a lost connection
@@ -73,6 +75,30 @@ In a graph:
 | Point at a name | Highlight its line |
 
 Click the line in the Plot column to change its color, style and marker.
+
+## Registers
+
+To see the registers of your chip by name, type the name of the chip into the
+**Chip** line and pick registers in the **Registers** tab. This is optional.
+
+The program knows the chips that are in its `chips` folder, which is beside the
+program on Windows and `/usr/share/coldhex-viewer/chips` on Linux:
+
+- `NAME.svd` is the description of one chip. Vendors ship it in the CMSIS pack of
+  the chip. Copy it into the folder and start the program again.
+- `chips.db` holds the chips of all vendors. The descriptions have the licenses of
+  their vendors, so this file is not part of the published packages. Make it once
+  for yourself, it needs the internet and about an hour:
+
+  ```sh
+  python tools/build_chip_database.py data/chips.db
+  ```
+
+  Programs and packages built after that contain it.
+
+Registers are only read, never written, and only those in the watch list. Even
+reading can change something: it takes a received byte out of a serial port, for
+example. Many SVD files do not tell this, so add such registers with care.
 
 ## Known limits
 

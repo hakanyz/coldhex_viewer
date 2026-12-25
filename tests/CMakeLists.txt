@@ -20,6 +20,7 @@ coldhex_add_test(test_elf_parser)
 coldhex_add_test(test_expression coldhex_ui)
 coldhex_add_test(test_mock_probe)
 coldhex_add_test(test_plot coldhex_ui)
+coldhex_add_test(test_registers coldhex_ui)
 coldhex_add_test(test_values)
 coldhex_add_test(test_watch_model coldhex_ui)
 coldhex_add_test(test_worker coldhex_ui)
@@ -27,7 +28,7 @@ coldhex_add_test(test_workspace coldhex_ui)
 coldhex_add_test(test_dependencies libdwarf::dwarf-static hidapi::hidapi usb-1.0)
 
 # CI machines have no screen.
-set_tests_properties(test_expression test_plot test_watch_model test_workspace
+set_tests_properties(test_expression test_plot test_registers test_watch_model test_workspace
     PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen
 )
 
