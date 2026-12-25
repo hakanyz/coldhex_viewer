@@ -70,6 +70,11 @@ public slots:
 signals:
     void probesFound(const std::vector<ProbeInfo> &probes);
     void stateChanged(PollingWorker::State state);
+    // Just before the state changes to Reconnecting.
+    void linkLost(ProbeStatus reason);
+    // Damaged reads that worked the second time, since the last signal. Sent
+    // at once, but not more than once a minute.
+    void readsRepeated(int count);
     void connectFailed(ProbeStatus status);
     // After connecting. `idcode` is 0 for a probe without debug port.
     void targetFound(quint32 idcode, quint32 cpuid);
@@ -99,6 +104,7 @@ private:
     ProbeStatus writeBytes(const ValueWrite &write);
     // Handles a lost link; returns true if that was the reason.
     bool handleLinkLoss(ProbeStatus status);
+    void reportRepeatedReads();
 
     std::unique_ptr<IProbe> m_probe;
     std::vector<MemoryRange> m_blocks;
@@ -117,6 +123,8 @@ private:
     qint64 m_nextRound = 0; // in nanoseconds of m_clock, for short intervals
     bool m_paused = false;
     State m_state = State::Disconnected;
+    std::uint32_t m_reportedRepeats = 0;
+    std::optional<qint64> m_lastRepeatReport; // in milliseconds of m_clock
 };
 
 #endif // COLDHEX_WORKER_POLLINGWORKER_H

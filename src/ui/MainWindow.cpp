@@ -393,6 +393,13 @@ void MainWindow::startWorker()
     m_worker->moveToThread(&m_workerThread);
     connect(&m_workerThread, &QThread::finished, m_worker, &QObject::deleteLater);
     connect(m_worker, &PollingWorker::stateChanged, this, &MainWindow::showState);
+    connect(m_worker, &PollingWorker::linkLost, this, &MainWindow::showLinkLoss);
+    connect(m_worker, &PollingWorker::readsRepeated, this, [this](int count) {
+        log(LogLevel::Warning,
+            (count == 1 ? tr("A read from the target was damaged and repeated.")
+                        : tr("%1 reads from the target were damaged and repeated.").arg(count))
+                + QLatin1Char(' ') + tr("Check the wires or choose a lower speed."));
+    });
     connect(m_worker, &PollingWorker::samplesReady, this, &MainWindow::showSamples);
     connect(m_worker, &PollingWorker::probesFound, this, &MainWindow::showProbes);
     connect(m_worker, &PollingWorker::connectFailed, this, &MainWindow::showConnectError);
@@ -639,6 +646,23 @@ void MainWindow::connectProbe()
     });
 }
 
+void MainWindow::showLinkLoss(ProbeStatus reason)
+{
+    QString text;
+    switch (reason) {
+    case ProbeStatus::ProbeLost:
+        text = tr("the probe does not answer on USB");
+        break;
+    case ProbeStatus::TargetReset:
+        text = tr("the target lost its power for a moment");
+        break;
+    default:
+        text = tr("the target does not answer");
+        break;
+    }
+    log(LogLevel::Error, tr("Connection lost, %1. Trying again.").arg(text));
+}
+
 void MainWindow::showState(PollingWorker::State state)
 {
     const bool changed = state != m_state;
@@ -665,9 +689,9 @@ void MainWindow::showState(PollingWorker::State state)
     }
     m_stateLabel->setText(QStringLiteral("<span style=\"color:%1\">\u25CF</span>&nbsp;&nbsp;%2")
                               .arg(color.name(), text));
-    if (changed) {
-        log(state == PollingWorker::State::Reconnecting ? LogLevel::Error : LogLevel::Info,
-            text + QLatin1Char('.'));
+    // The loss of a connection is logged by showLinkLoss().
+    if (changed && state != PollingWorker::State::Reconnecting) {
+        log(LogLevel::Info, text + QLatin1Char('.'));
     }
 
     const bool live = state == PollingWorker::State::Connected && !m_pauseAction->isChecked();

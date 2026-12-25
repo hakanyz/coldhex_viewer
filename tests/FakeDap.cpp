@@ -262,6 +262,13 @@ std::uint8_t FakeDap::swd(std::uint8_t request, std::uint32_t &data)
     if (m_error || !m_powered) {
         return Fault;
     }
+    if (m_settings.skipAccesses > 0) {
+        --m_settings.skipAccesses;
+    } else if (m_settings.disturbed > 0) {
+        --m_settings.disturbed;
+        m_selected = false; // listens again after a reset of the line
+        return NoAnswer;
+    }
     if (m_settings.waitAnswers > 0) {
         --m_settings.waitAnswers;
         return Wait;

@@ -49,6 +49,7 @@ private:
 
     void connectProbe();
     void showState(PollingWorker::State state);
+    void showLinkLoss(ProbeStatus reason);
     void showSamples(const std::vector<Sample> &samples);
     void togglePlots();
     void updateReads();

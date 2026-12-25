@@ -15,6 +15,7 @@ constexpr int CompleteInterval = 50; // for everything beside the fast ranges
 // every round.
 constexpr int ShortInterval = 19;
 constexpr int SendInterval = 16;
+constexpr int RepeatReportInterval = 60'000;
 
 // Samples in one signal. Only the mock probe is fast enough to reach this.
 constexpr std::size_t MaxSamples = 80;
@@ -57,6 +58,8 @@ void PollingWorker::start(const ProbeFactory &createProbe)
         return;
     }
     m_lastComplete.reset();
+    m_reportedRepeats = 0;
+    m_lastRepeatReport.reset();
     setState(State::Connected);
 
     Snapshot cpuid;
@@ -284,9 +287,23 @@ bool PollingWorker::handleLinkLoss(ProbeStatus status)
     m_checkTimer.stop();
     sendSamples();
     m_probe->disconnect();
+    emit linkLost(status);
     setState(State::Reconnecting);
     m_timer.start(ReconnectInterval);
     return true;
+}
+
+void PollingWorker::reportRepeatedReads()
+{
+    const std::uint32_t repeats = m_probe->repeatedReads();
+    if (repeats == m_reportedRepeats
+        || (m_lastRepeatReport
+            && m_clock.elapsed() - *m_lastRepeatReport < RepeatReportInterval)) {
+        return;
+    }
+    emit readsRepeated(static_cast<int>(repeats - m_reportedRepeats));
+    m_reportedRepeats = repeats;
+    m_lastRepeatReport = m_clock.elapsed();
 }
 
 ProbeStatus PollingWorker::readBlocks(Snapshot &blocks, const std::vector<MemoryRange> &ranges)
@@ -304,6 +321,7 @@ ProbeStatus PollingWorker::readBlocks(Snapshot &blocks, const std::vector<Memory
     }
 
     const ProbeStatus result = m_probe->readBlocks(reads);
+    reportRepeatedReads();
     if (result != ProbeStatus::Ok) {
         return result;
     }
