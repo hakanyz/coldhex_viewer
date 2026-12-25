@@ -268,6 +268,9 @@ void WatchView::contextMenuEvent(QContextMenuEvent *event)
             }
         });
     }
+    if (m_watchModel->needsPermission(index)) {
+        menu.addAction(tr("Read it anyway"), this, [this, index] { m_watchModel->allowReading(index); });
+    }
     if (m_watchModel->plotStyle(index)) {
         fillPlotStyleMenu(menu.addMenu(tr("Plot style")), index);
     }

@@ -2,7 +2,21 @@
 #include "ui/Theme.h"
 
 #include <QApplication>
+#include <QFileInfo>
 #include <QStandardPaths>
+
+namespace {
+
+// Beside the program, or where a Linux package puts it.
+QString chipFolder()
+{
+    const QString folder = QApplication::applicationDirPath();
+    const QString beside = folder + QStringLiteral("/chips");
+    return QFileInfo::exists(beside) ? beside
+                                     : folder + QStringLiteral("/../share/coldhex-viewer/chips");
+}
+
+} // namespace
 
 int main(int argc, char *argv[])
 {
@@ -13,6 +27,7 @@ int main(int argc, char *argv[])
 
     MainWindow window;
     window.useSettings(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation));
+    window.useChips(chipFolder());
     window.show();
 
     // An .elf file can be given on the command line.

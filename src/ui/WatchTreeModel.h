@@ -81,6 +81,10 @@ public:
     std::optional<PlotStyle> plotStyle(const QModelIndex &index) const; // of a plotted row
     void setPlotStyle(const QModelIndex &index, const PlotStyle &style);
 
+    // A register that changes when it is read is only read after this.
+    bool needsPermission(const QModelIndex &index) const;
+    void allowReading(const QModelIndex &index);
+
     // While not live, values are shown as outdated and cannot be edited.
     void setLive(bool live);
 
@@ -119,6 +123,9 @@ private:
     void createChildren(Item &item) const;
     const TypeInfo &typeOf(const Item &item) const;
     bool isLeaf(const Item &item) const;
+    // An array of characters. It shows its text, and has a row for each of them.
+    bool isText(const Item &item) const;
+    std::uint32_t readSize(const Item &item) const;
     QString valueText(const Item &item) const;
     // Appends to m_roots, in front of the add row.
     QModelIndex appendRoot(std::unique_ptr<Item> root);
@@ -131,6 +138,9 @@ private:
     bool changeExpression(Item &item, const QString &source);
     // Whether the row shows a value, from one place in memory or calculated.
     bool hasReadableValue(const Item &item) const;
+    // Why a register is not read; empty if it is, and for everything else.
+    QString registerProblem(const VariableNode &node, bool isAllowed) const;
+    QString registerProblem(const Item &item) const;
     void appendRanges(const Item &item, std::vector<MemoryRange> &ranges) const;
     // The value as a number, NaN if it cannot be read. Nothing if the blocks do
     // not contain the row.

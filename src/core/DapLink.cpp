@@ -51,6 +51,13 @@ bool DapLink::Packet::add(Transfer transfer)
     return true;
 }
 
+bool DapLink::Packet::hasRoom(std::size_t writes, std::size_t reads) const
+{
+    return m_requestSize + 5 * writes + reads <= m_packetSize
+        && m_responseSize + 4 * reads <= m_packetSize
+        && m_transfers.size() + writes + reads <= MaxTransfers;
+}
+
 std::size_t DapLink::Packet::readsLeftAfterWrite() const
 {
     if (m_requestSize + 5 >= m_packetSize || m_transfers.size() + 1 >= MaxTransfers) {

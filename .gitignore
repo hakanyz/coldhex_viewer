@@ -44,3 +44,8 @@ Desktop.ini
 *~
 *.swp
 *.log
+
+# Chip descriptions belong to the vendors. Never publish them, wherever they are.
+chips.db
+*.svd
+!/tests/fixtures/sample.svd

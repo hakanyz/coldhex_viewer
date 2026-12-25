@@ -17,6 +17,8 @@ private slots:
     void rejects();
     void bitFieldRoundTrip();
     void enumNames();
+    void texts_data();
+    void texts();
     void plansReads();
     void findsBlocks();
 };
@@ -27,6 +29,8 @@ using Bytes = std::vector<std::uint8_t>;
 
 const TypeInfo U8{.kind = TypeKind::UnsignedInt, .name = "uint8_t", .size = 1};
 const TypeInfo I8{.kind = TypeKind::SignedInt, .name = "int8_t", .size = 1};
+const TypeInfo Char{
+    .kind = TypeKind::UnsignedInt, .name = "char", .size = 1, .isCharacter = true};
 const TypeInfo I16{.kind = TypeKind::SignedInt, .name = "int16_t", .size = 2};
 const TypeInfo U32{.kind = TypeKind::UnsignedInt, .name = "uint32_t", .size = 4};
 const TypeInfo I64{.kind = TypeKind::SignedInt, .name = "int64_t", .size = 8};
@@ -62,6 +66,11 @@ void TestValues::formats_data()
     QTest::newRow("float hex") << &F32 << Bytes{0, 0, 0xC0, 0x3F} << NumberFormat::Hex << "0x3FC00000";
     QTest::newRow("double") << &F64 << Bytes{0, 0, 0, 0, 0, 0, 2, 0x40} << NumberFormat::Dec << "2.25";
     QTest::newRow("bool") << &Boolean << Bytes{1} << NumberFormat::Dec << "true";
+    QTest::newRow("char") << &Char << Bytes{65} << NumberFormat::Dec << "65 'A'";
+    QTest::newRow("char hex") << &Char << Bytes{65} << NumberFormat::Hex << "0x41 'A'";
+    QTest::newRow("char end") << &Char << Bytes{0} << NumberFormat::Dec << "0 '\\0'";
+    QTest::newRow("char quote") << &Char << Bytes{39} << NumberFormat::Dec << "39 '\\''";
+    QTest::newRow("char byte") << &Char << Bytes{0xE7} << NumberFormat::Dec << "231 '\\xE7'";
     QTest::newRow("odd bool") << &Boolean << Bytes{7} << NumberFormat::Dec << "7";
     QTest::newRow("pointer") << &Pointer << Bytes{0x18, 0, 0, 0x20} << NumberFormat::Dec << "0x20000018";
 }
@@ -98,6 +107,13 @@ void TestValues::parses_data()
     QTest::newRow("zero") << &Boolean << "0" << Bytes{0};
     QTest::newRow("enum name") << &Mode << "MODE_FAULT" << Bytes{0xFF};
     QTest::newRow("enum number") << &Mode << "3" << Bytes{3};
+    QTest::newRow("char quoted") << &Char << "'5'" << Bytes{'5'};
+    QTest::newRow("char alone") << &Char << "B" << Bytes{'B'};
+    QTest::newRow("char number") << &Char << "5" << Bytes{5};
+    QTest::newRow("char space") << &Char << "' '" << Bytes{' '};
+    QTest::newRow("char escape") << &Char << "'\\n'" << Bytes{'\n'};
+    QTest::newRow("char end") << &Char << "'\\0'" << Bytes{0};
+    QTest::newRow("char quote") << &Char << "'\\''" << Bytes{39};
 }
 
 void TestValues::parses()
@@ -112,6 +128,35 @@ void TestValues::parses()
     QCOMPARE(write->mask, Bytes(bytes.size(), 0xFF));
 }
 
+void TestValues::texts_data()
+{
+    QTest::addColumn<QByteArray>("bytes");
+    QTest::addColumn<bool>("isCut");
+    QTest::addColumn<QString>("text");
+    QTest::newRow("ended") << QByteArray("abc\0xyz", 7) << false << "\"abc\"";
+    QTest::newRow("ended before the cut") << QByteArray("abc\0xyz", 7) << true << "\"abc\"";
+    QTest::newRow("empty") << QByteArray(4, '\0') << false << "\"\"";
+    QTest::newRow("full") << QByteArray("abcd") << false << "\"abcd\"";
+    QTest::newRow("cut") << QByteArray("abcd") << true << "\"abcd\"...";
+    QTest::newRow("control") << QByteArray("a\r\n\x01\"\\") << false
+                             << "\"a\\r\\n\\x01\\\"\\\\\"";
+    QTest::newRow("UTF-8") << QByteArray("\xC3\xA7\xE2\x82\xAC") << false
+                           << QString(QChar(0x22)) + QChar(0xE7) + QChar(0x20AC) + QChar(0x22);
+    QTest::newRow("cut character") << QByteArray("ab\xE2\x82") << true << "\"ab\"...";
+    QTest::newRow("other encoding") << QByteArray("a\xFD\xE7") << false << "\"a\\xFD\\xE7\"";
+    QTest::newRow("too long form") << QByteArray("\xE0\x80\x80") << false
+                                   << "\"\\xE0\\x80\\x80\"";
+}
+
+void TestValues::texts()
+{
+    QFETCH(QByteArray, bytes);
+    QFETCH(bool, isCut);
+    QFETCH(QString, text);
+    const auto *data = reinterpret_cast<const std::uint8_t *>(bytes.constData());
+    QCOMPARE(QString::fromStdString(formatText({data, std::size_t(bytes.size())}, isCut)), text);
+}
+
 void TestValues::rejects_data()
 {
     QTest::addColumn<const TypeInfo *>("type");
@@ -119,6 +164,10 @@ void TestValues::rejects_data()
 
     QTest::newRow("empty") << &U8 << "";
     QTest::newRow("word") << &U8 << "abc";
+    QTest::newRow("letter for a number") << &U8 << "A";
+    QTest::newRow("two characters") << &Char << "'ab'";
+    QTest::newRow("no character") << &Char << "''";
+    QTest::newRow("unknown escape") << &Char << "'\\q'";
     QTest::newRow("too large") << &U8 << "256";
     QTest::newRow("too large hex") << &U8 << "0x100";
     QTest::newRow("negative unsigned") << &U8 << "-1";
