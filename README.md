@@ -10,7 +10,10 @@ and in graphs.
   `.out`): structures, arrays, enumerations and bit fields
 - Changes values while the program runs, and confirms each change
 - Calculated rows, such as `error = g_motor.target - g_motor.speed`
-- Live graphs, with export to CSV
+- Live graphs with shared or separate scales, line styles and markers, and
+  export to CSV
+- Samples plotted values up to 1000 times per second and faster, depending on
+  the probe
 - Remembers the watch list and graphs of each program
 - Warns when the program in the target is not the loaded file
 - Connects again by itself after a lost connection
@@ -57,6 +60,19 @@ CMSIS-DAP probes. If a probe is not found, plug it in again.
 
 Only one program can use a probe at a time: close the debug session of the IDE
 first.
+
+In a graph:
+
+| Action | Effect |
+|---|---|
+| Wheel, drag | Zoom and move the time |
+| Double click | Back to the latest samples |
+| Ctrl + wheel, Ctrl + drag | Zoom and move the values |
+| Drag the value axis | Stretch the values; double click for automatic |
+| Right click | Fixed range, show variables together |
+| Point at a name | Highlight its line |
+
+Click the line in the Plot column to change its color, style and marker.
 
 ## Known limits
 
