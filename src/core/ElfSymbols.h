@@ -26,7 +26,7 @@ public:
     // of the line table for rows that share an address.
     ElfSymbols(std::vector<TypeInfo> types, std::vector<Variable> variables,
                std::vector<std::string> sourceFiles, std::vector<LineRow> rows,
-               std::vector<MemoryRegion> regions);
+               std::vector<MemoryRegion> regions, std::vector<Function> functions = {});
 
     // The same program with the registers of its chip, as "PERIPHERAL.REGISTER".
     ElfSymbols withRegisters(const std::vector<Peripheral> &peripherals) const;
@@ -58,8 +58,14 @@ public:
     // Files that produced code, with forward slashes.
     const std::vector<std::string> &sourceFiles() const { return m_sourceFiles; }
 
+    // The functions in these files, sorted by file and line.
+    const std::vector<Function> &functions() const { return m_functions; }
+
     // The source line an instruction belongs to.
     std::optional<SourceLocation> locationOf(std::uint32_t address) const;
+
+    // All places for breakpoints, sorted by file, line and address.
+    const std::vector<LineMapping> &breakpointPlaces() const { return m_breakpoints; }
 
     // Where to put a breakpoint for a line. If the line has no code, the next
     // line of the file that has code is used; the result tells which one. If a
@@ -77,6 +83,7 @@ private:
     std::vector<LineRow> m_rows;             // by address
     std::vector<LineMapping> m_breakpoints;  // by file, line, address
     std::vector<MemoryRegion> m_regions;
+    std::vector<Function> m_functions;
 };
 
 #endif // COLDHEX_CORE_ELFSYMBOLS_H

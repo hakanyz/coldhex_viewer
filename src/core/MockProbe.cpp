@@ -94,9 +94,21 @@ void MockProbe::setLinkBroken(bool broken)
     }
 }
 
+void MockProbe::setPlaces(std::vector<std::uint32_t> addresses)
+{
+    m_places = std::move(addresses);
+    m_nextPlace = 0;
+}
+
 void MockProbe::resetTarget()
 {
     m_ram = m_initialRam;
+    // The second word of the vector table; bit 0 only tells that it is Thumb code.
+    m_programCounter = 0;
+    if (m_ram.front().bytes.size() >= 8
+        && readWord(m_ram.front().base + 4, m_programCounter) == ProbeStatus::Ok) {
+        m_programCounter &= ~1u;
+    }
     m_moveCount = 0;
     m_wasReset = true;
     // C_DEBUGEN and DEMCR survive, C_HALT does not.
@@ -138,6 +150,12 @@ ProbeStatus MockProbe::writeMem32(std::uint32_t address, std::uint32_t value)
     }
     if (address == dhcsr::Address) {
         writeDhcsr(value);
+        return ProbeStatus::Ok;
+    }
+    if (address == dcrsr::Address) {
+        if ((m_dhcsr & dhcsr::SHalt) && value == dcrsr::ProgramCounter) {
+            m_registerData = m_programCounter;
+        }
         return ProbeStatus::Ok;
     }
     if (address == demcr::Address) {
@@ -209,6 +227,10 @@ ProbeStatus MockProbe::readWord(std::uint32_t address, std::uint32_t &value)
         m_wasReset = false;
         return ProbeStatus::Ok;
     }
+    if (address == dcrsr::DataAddress) {
+        value = m_registerData;
+        return ProbeStatus::Ok;
+    }
     if (address == demcr::Address) {
         value = m_demcr;
         return ProbeStatus::Ok;
@@ -255,6 +277,9 @@ void MockProbe::writeDhcsr(std::uint32_t value)
     const bool stepped = wasHalted && (value & dhcsr::CStep);
     if ((value & dhcsr::CHalt) || stepped) {
         m_dhcsr |= dhcsr::CHalt | dhcsr::SHalt;
+        if (!wasHalted && !m_places.empty()) {
+            m_programCounter = m_places[m_nextPlace++ % m_places.size()];
+        }
     }
 }
 

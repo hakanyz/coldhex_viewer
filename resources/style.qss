@@ -68,4 +68,8 @@ QMainWindow::separator { background: #202124; width: 5px; height: 5px; }
 QStatusBar::item { border: none; }
 QTabWidget::pane { border: 1px solid #3C3F41; border-radius: 4px; top: -1px; }
 QTabBar::tab { background: #202124; color: #9A9DA3; border: 1px solid #3C3F41; border-bottom: none; border-top-left-radius: 4px; border-top-right-radius: 4px; margin-right: 2px; padding: 6px 16px; }
+QTabBar::close-button { image: url(:/icons/close.png); subcontrol-position: right; }
+QTabBar::close-button:hover { background: #45494E; border-radius: 2px; }
+#sourceNotice { background: #3A321C; }
+#sourceNotice QLabel { color: #FFD866; }
 QTabBar::tab:selected { background: #2B2D30; color: #E0E0E0; border-top: 2px solid #4FA3E0; }
