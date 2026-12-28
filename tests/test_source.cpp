@@ -1,18 +1,24 @@
+#include "core/ElfSymbolParser.h"
+#include "ui/BreakpointModel.h"
 #include "ui/CodeView.h"
 #include "ui/MainWindow.h"
 #include "ui/SourceFileModel.h"
 #include "ui/SourceFinder.h"
 #include "ui/SourcePanel.h"
 
+#include <QAbstractButton>
 #include <QAction>
 #include <QComboBox>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollBar>
 #include <QTabWidget>
 #include <QTemporaryDir>
 #include <QTextBlock>
+#include <QToolButton>
 #include <QTreeView>
 #include <QtTest>
 
@@ -37,9 +43,15 @@ private slots:
     void codeViewSearches();
     void panelSearches();
     void windowShowsWhereItIsPaused();
-    void windowRespectsClosedSource();
+    void windowLeavesSourceClosed();
     void windowOpensFilesFromList();
     void windowMarksShownFile();
+    void modelHoldsBreakpoints();
+    void windowStopsAtBreakpoint();
+    void windowTurnsBreakpointsOff();
+    void windowLimitsBreakpoints();
+    void windowAsksBeforeBreakpoint();
+    void windowListsBreakpoints();
     void windowFindsFunctions();
 
 private:
@@ -62,6 +74,14 @@ private:
     {
         const auto *files = panel.findChild<QTabWidget *>("sourceFiles");
         return files->currentWidget()->findChild<QWidget *>("sourceNotice")->findChild<QLabel *>();
+    }
+    // A click with the mouse beside a line, which must be visible.
+    static void clickBeside(CodeView &view, int line)
+    {
+        view.showLine(line);
+        const QTextCursor cursor(view.document()->findBlockByNumber(line - 1));
+        const QPoint position(8, view.cursorRect(cursor).center().y());
+        QTest::mouseClick(view.findChild<QWidget *>("codeMargin"), Qt::LeftButton, {}, position);
     }
     static CodeView *code(const QWidget &parent)
     {
@@ -223,7 +243,8 @@ void TestSource::panelOpensFilesOnce()
 {
     write("src/a.c");
     write("src/b.c");
-    SourcePanel panel;
+    BreakpointModel breakpoints;
+    SourcePanel panel(breakpoints);
     panel.setProgram(path("app.elf"));
     auto *files = panel.findChild<QTabWidget *>("sourceFiles");
     panel.openFile("/x/src/a.c");
@@ -255,7 +276,8 @@ void TestSource::panelTellsProblems()
     const QDateTime now = QDateTime::currentDateTime();
     setTime(program, now.addSecs(-100));
     setTime(file, now.addSecs(-200));
-    SourcePanel panel;
+    BreakpointModel breakpoints;
+    SourcePanel panel(breakpoints);
     panel.setProgram(program);
     panel.openFile("/x/src/a.c");
     QVERIFY(notice(panel)->text().isEmpty());
@@ -279,7 +301,8 @@ void TestSource::panelReadsOldEncodings()
 {
     write("src/utf8.c", "// \xC3\xA7\n");
     write("src/old.c", "int a; // \xE7\n"); // not valid UTF-8
-    SourcePanel panel;
+    BreakpointModel breakpoints;
+    SourcePanel panel(breakpoints);
     panel.setProgram(path("app.elf"));
     panel.openFile("src/utf8.c");
     QCOMPARE(code(panel)->toPlainText(), QString::fromUtf8("// \xC3\xA7\n"));
@@ -291,13 +314,14 @@ void TestSource::panelRemembersFiles()
 {
     write("src/a.c");
     write("src/b.c");
-    SourcePanel panel;
+    BreakpointModel breakpoints;
+    SourcePanel panel(breakpoints);
     panel.setProgram(path("app.elf"));
     panel.openFile("src/a.c");
     panel.openFile("src/b.c");
     panel.openFile("src/a.c");
     const QJsonObject state = panel.saveState();
-    SourcePanel other;
+    SourcePanel other(breakpoints);
     other.setProgram(path("app.elf"));
     other.restoreState(state);
     auto *files = other.findChild<QTabWidget *>("sourceFiles");
@@ -337,7 +361,8 @@ void TestSource::panelSearches()
 {
     write("src/a.c", "int one;\nint two;\nint one_more;\n");
     write("src/b.c", "int one;\n");
-    SourcePanel panel;
+    BreakpointModel breakpoints;
+    SourcePanel panel(breakpoints);
     panel.show();
     QVERIFY(QTest::qWaitForWindowActive(&panel));
     auto *bar = panel.findChild<QWidget *>("sourceSearchBar");
@@ -413,12 +438,9 @@ void TestSource::windowShowsWhereItIsPaused()
 {
     Window window;
     window.begin();
-    auto *panel = window.findChild<SourcePanel *>();
-    QVERIFY(!panel->isVisible());
+    window.action("Source")->trigger();
     window.action("Pause")->trigger();
     QTRY_VERIFY(window.cpuText().contains("Paused at sample.c:"));
-    QVERIFY(panel->isVisible());
-    QVERIFY(window.action("Source")->isChecked());
     const int line = code(window)->heldLine();
     QVERIFY(line > 0);
     QVERIFY(window.cpuText().contains(QStringLiteral("sample.c:%1<").arg(line)));
@@ -427,7 +449,6 @@ void TestSource::windowShowsWhereItIsPaused()
     window.action("Resume")->trigger();
     QTRY_VERIFY(window.cpuText().contains("Running"));
     QCOMPARE(code(window)->heldLine(), 0);
-    QVERIFY(panel->isVisible());
     window.action("Pause")->trigger();
     QTRY_VERIFY(window.cpuText().contains("Paused at"));
     window.action("Stop")->trigger();
@@ -435,23 +456,48 @@ void TestSource::windowShowsWhereItIsPaused()
     QCOMPARE(code(window)->heldLine(), 0);
 }
 
-void TestSource::windowRespectsClosedSource()
+void TestSource::windowLeavesSourceClosed()
 {
     Window window;
     window.begin();
     auto *panel = window.findChild<SourcePanel *>();
-    window.action("Pause")->trigger();
-    QTRY_VERIFY(panel->isVisible());
-    window.action("Source")->trigger();
-    QVERIFY(!panel->isVisible());
-    window.action("Resume")->trigger();
+    for (int i = 0; i < 3; ++i) {
+        window.action("Pause")->trigger();
+        QTRY_VERIFY(window.cpuText().contains("Paused at"));
+        QVERIFY(!panel->isVisible());
+        window.action("Resume")->trigger();
+        QTRY_VERIFY(window.cpuText().contains("Running"));
+    }
+    // Also after connecting again.
+    window.action("Disconnect")->trigger();
+    QTRY_VERIFY(window.action("Connect")->isEnabled());
+    window.action("Connect")->trigger();
     QTRY_VERIFY(window.cpuText().contains("Running"));
     window.action("Pause")->trigger();
     QTRY_VERIFY(window.cpuText().contains("Paused at"));
     QVERIFY(!panel->isVisible());
-    window.action("Source")->trigger();
+
+    // The text in the status bar leads to the line.
+    auto *label = window.findChild<QLabel *>("cpuState");
+    QVERIFY(label->text().contains("href"));
+    emit label->linkActivated("source");
     QVERIFY(panel->isVisible());
-    QVERIFY(code(window)->heldLine() > 0);
+    const int line = code(window)->heldLine();
+    QVERIFY(line > 0);
+    QTRY_COMPARE(code(window)->textCursor().blockNumber(), line - 1);
+    const auto isLineVisible = [&] {
+        const CodeView *view = code(window);
+        return view->viewport()->rect().contains(view->cursorRect().center());
+    };
+    QTRY_VERIFY(isLineVisible());
+    // And back to it.
+    code(window)->showLine(1);
+    emit label->linkActivated("source");
+    QTRY_COMPARE(code(window)->textCursor().blockNumber(), line - 1);
+    QVERIFY(isLineVisible());
+    window.action("Resume")->trigger();
+    QTRY_VERIFY(window.cpuText().contains("Running"));
+    QVERIFY(!label->text().contains("href"));
 }
 
 void TestSource::windowOpensFilesFromList()
@@ -500,6 +546,174 @@ void TestSource::windowMarksShownFile()
     QTRY_VERIFY(window.cpuText().contains("Paused at"));
     QCOMPARE(window.findChild<QTreeView *>("files")->currentIndex().data().toString(),
              "sample.c");
+}
+
+void TestSource::modelHoldsBreakpoints()
+{
+    const auto symbols = ElfSymbolParser::parse(COLDHEX_FIXTURE_DIR "/sample.elf").symbols;
+    QVERIFY(symbols);
+    BreakpointModel model;
+    model.setSymbols(symbols);
+    const QSet<int> possible = model.possibleLines("sample.c");
+    QVERIFY(possible.contains(62));
+    QVERIFY(!possible.contains(52)); // empty
+    QVERIFY(model.possibleLines("other.c").isEmpty());
+
+    QSignalSpy changes(&model, &BreakpointModel::changed);
+    model.set("sample.c", 62, true);
+    model.set("sample.c", 53, false);
+    model.set("sample.c", 52, true); // no code
+    model.set("other.c", 1, true);
+    QCOMPARE(changes.size(), 2);
+    QCOMPARE(model.rowCount(), 2);
+    QCOMPARE(model.index(0, BreakpointModel::Place).data().toString(), "sample.c:53");
+    QCOMPARE(model.addresses(), (std::vector<quint32>{0x08000024}));
+    QCOMPARE(model.linesOf("sample.c"), (QMap<int, bool>{{53, false}, {62, true}}));
+
+    // They come back turned off.
+    BreakpointModel restored;
+    restored.setSymbols(symbols);
+    restored.restoreState(model.saveState());
+    QCOMPARE(restored.rowCount(), 2);
+    QCOMPARE(restored.onCount(), 0);
+    restored.restoreState({QJsonValue(1), QJsonObject{{"file", "sample.c"}, {"line", "x"}}});
+    QCOMPARE(restored.rowCount(), 2); // damaged
+
+    // Another program.
+    QCOMPARE(model.setSymbols(
+                 ElfSymbolParser::parse(COLDHEX_FIXTURE_DIR "/sample_cpp.elf").symbols),
+             2);
+    QCOMPARE(model.rowCount(), 0);
+}
+
+void TestSource::windowStopsAtBreakpoint()
+{
+    Window window;
+    window.begin();
+    window.action("Source")->trigger();
+    window.findChild<SourcePanel *>()->openFile("sample.c");
+    CodeView *view = code(window);
+    auto *model = window.findChild<BreakpointModel *>();
+    clickBeside(*view, 52); // no code
+    QCOMPARE(model->rowCount(), 0);
+    clickBeside(*view, 62);
+    QCOMPARE(model->onCount(), 1);
+    QTRY_VERIFY(window.cpuText().contains("Breakpoint at sample.c:62"));
+    QCOMPARE(view->heldLine(), 62);
+    for (int i = 0; i < 2; ++i) {
+        window.action("Resume")->trigger();
+        QTRY_VERIFY(window.cpuText().contains("Running") || view->heldLine() == 0);
+        QTRY_VERIFY(window.cpuText().contains("Breakpoint at sample.c:62"));
+    }
+    // Another click removes it, and the program runs on.
+    clickBeside(*view, 62);
+    QCOMPARE(model->rowCount(), 0);
+    window.action("Resume")->trigger();
+    QTRY_VERIFY(window.cpuText().contains("Running"));
+    QTest::qWait(700);
+    QVERIFY(window.cpuText().contains("Running"));
+}
+
+void TestSource::windowTurnsBreakpointsOff()
+{
+    Window window;
+    window.begin();
+    window.action("Source")->trigger();
+    window.findChild<SourcePanel *>()->openFile("sample.c");
+    auto *model = window.findChild<BreakpointModel *>();
+    clickBeside(*code(window), 62);
+    QTRY_VERIFY(window.cpuText().contains("Breakpoint at"));
+    window.action("Disconnect")->trigger();
+    QTRY_VERIFY(window.action("Connect")->isEnabled());
+    QCOMPARE(model->rowCount(), 1);
+    QCOMPARE(model->onCount(), 0);
+    window.action("Connect")->trigger();
+    QTRY_VERIFY(window.cpuText().contains("Running"));
+    QTest::qWait(700);
+    QVERIFY(window.cpuText().contains("Running")); // nothing stops by surprise
+    clickBeside(*code(window), 62); // one click turns it on
+    QCOMPARE(model->onCount(), 1);
+    QTRY_VERIFY(window.cpuText().contains("Breakpoint at"));
+
+    window.action("Disconnect")->trigger();
+    QTRY_VERIFY(window.action("Connect")->isEnabled());
+    clickBeside(*code(window), 62);
+    QCOMPARE(model->rowCount(), 0);
+    clickBeside(*code(window), 53);
+    QCOMPARE(model->linesOf("sample.c"), (QMap<int, bool>{{53, false}}));
+}
+
+void TestSource::windowLimitsBreakpoints()
+{
+    Window window;
+    window.begin();
+    window.action("Source")->trigger();
+    window.findChild<SourcePanel *>()->openFile("sample.c");
+    auto *model = window.findChild<BreakpointModel *>();
+    const auto *button = window.findChild<QToolButton *>("breakpointButton");
+    QTRY_VERIFY(button->text().startsWith("0 of 6"));
+    QList<int> lines = model->possibleLines("sample.c").values();
+    std::sort(lines.begin(), lines.end());
+    for (const int line : lines) {
+        clickBeside(*code(window), line);
+    }
+    QCOMPARE(model->rowCount(), lines.size());
+    QCOMPARE(model->onCount(), 6); // lines with the same address count once
+    QVERIFY(button->text().startsWith("6 of 6"));
+    QVERIFY(window.findChild<QPlainTextEdit *>("console")->toPlainText().contains("in use"));
+}
+
+void TestSource::windowAsksBeforeBreakpoint()
+{
+    Window window;
+    window.begin();
+    window.action("Warn before Pause and Stop")->setChecked(true);
+    window.action("Source")->trigger();
+    window.findChild<SourcePanel *>()->openFile("sample.c");
+    auto *model = window.findChild<BreakpointModel *>();
+    const auto answer = [&](QMessageBox::ButtonRole role) {
+        auto *question = window.findChild<QMessageBox *>("holdQuestion");
+        QVERIFY(question);
+        for (QAbstractButton *button : question->buttons()) {
+            if (question->buttonRole(button) == role) {
+                button->click();
+                break;
+            }
+        }
+        QTRY_VERIFY(!window.findChild<QMessageBox *>("holdQuestion"));
+    };
+    clickBeside(*code(window), 62);
+    answer(QMessageBox::RejectRole);
+    QCOMPARE(model->onCount(), 0);
+    clickBeside(*code(window), 62);
+    answer(QMessageBox::AcceptRole);
+    QCOMPARE(model->onCount(), 1);
+    clickBeside(*code(window), 53);
+    QVERIFY(!window.findChild<QMessageBox *>("holdQuestion")); // once per connection
+    QCOMPARE(model->onCount(), 2);
+}
+
+void TestSource::windowListsBreakpoints()
+{
+    Window window;
+    window.begin();
+    window.action("Source")->trigger();
+    window.findChild<SourcePanel *>()->openFile("sample.c");
+    auto *model = window.findChild<BreakpointModel *>();
+    clickBeside(*code(window), 53);
+    clickBeside(*code(window), 62);
+    window.findChild<QToolButton *>("breakpointButton")->click();
+    auto *list = window.findChild<QTreeView *>("breakpoints");
+    QVERIFY(list->isVisible());
+    emit list->clicked(model->index(0, BreakpointModel::State));
+    QCOMPARE(model->linesOf("sample.c"), (QMap<int, bool>{{53, false}, {62, true}}));
+    emit list->clicked(model->index(0, BreakpointModel::State));
+    QCOMPARE(model->onCount(), 2);
+    emit list->clicked(model->index(1, BreakpointModel::Remove));
+    QCOMPARE(model->rowCount(), 1);
+    emit list->clicked(model->index(0, BreakpointModel::Place));
+    QVERIFY(!list->isVisible());
+    QCOMPARE(code(window)->textCursor().blockNumber(), 52);
 }
 
 QTEST_MAIN(TestSource)

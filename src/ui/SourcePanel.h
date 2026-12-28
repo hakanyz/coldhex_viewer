@@ -7,11 +7,16 @@
 #include <QGroupBox>
 #include <QJsonObject>
 
+#include <optional>
+
+class BreakpointList;
+class BreakpointModel;
 class CodeView;
 class QLabel;
 class QLineEdit;
 class QPushButton;
 class QTabWidget;
+class QToolButton;
 
 // One source file, with a line above it if something is wrong with it.
 class SourcePage : public QWidget
@@ -54,7 +59,10 @@ class SourcePanel : public QGroupBox
     Q_OBJECT
 
 public:
-    explicit SourcePanel(QWidget *parent = nullptr);
+    explicit SourcePanel(BreakpointModel &breakpoints, QWidget *parent = nullptr);
+
+    // How many the target can have at once; nothing if it is not known.
+    void setBreakpointCapacity(std::optional<int> count);
 
     // Closes all files.
     void setProgram(const QString &programPath);
@@ -66,6 +74,8 @@ public:
     // Where the program stands. Opens the file.
     void showHeldLine(const QString &recordedPath, int line);
     void clearHeldLine();
+    // After looking at something else, or while the panel was hidden.
+    void returnToHeldLine();
 
     // The open files and where they are. For the program of setProgram().
     QJsonObject saveState() const;
@@ -73,6 +83,10 @@ public:
 
 signals:
     void fileShown(const QString &recordedPath);
+    // The user clicked beside a line where a breakpoint can be or is.
+    void breakpointClicked(const QString &recordedPath, int line);
+    void breakpointSwitchRequested(const QString &recordedPath, int line, bool on);
+    void allBreakpointsRequested();
 
 private:
     SourcePage *pageAt(int index) const;
@@ -80,6 +94,7 @@ private:
     void loadPages();
     void search(const QString &recordedPath);
     void updateEmpty();
+    void showBreakpoints();
     CodeView *currentCode() const;
     // The bar to search in the text of the current file.
     void createSearchBar();
@@ -90,6 +105,10 @@ private:
     void showMatches();
     bool eventFilter(QObject *object, QEvent *event) override;
 
+    BreakpointModel &m_breakpoints;
+    std::optional<int> m_breakpointCapacity;
+    QToolButton *m_breakpointButton = nullptr;
+    BreakpointList *m_breakpointList = nullptr;
     SourceFinder m_finder;
     QString m_programPath;
     QTabWidget *m_files = nullptr;

@@ -71,8 +71,26 @@ private slots:
     void cleansUpAfterInterruptedStop();
     void releasesAfterReconnect();
     void tellsWhereItStands();
+    void encodesBreakpoints();
+    void reachesBreakpoints();
+    void leavesBreakpointWhenStarting();
+    void removesBreakpoints_data();
+    void removesBreakpoints();
+    void refusesImpossibleBreakpoints();
+    void keepsBreakpointsAfterReset();
 
 private:
+    bool waitForPause()
+    {
+        for (int i = 0; i < 200; ++i) {
+            if (m_cpu->read().state == CpuState::Paused) {
+                return true;
+            }
+            QTest::qSleep(5);
+        }
+        return false;
+    }
+
     std::uint32_t read(std::uint32_t address)
     {
         std::array<std::uint32_t, 1> value{};
@@ -272,6 +290,126 @@ void TestCpuControl::tellsWhereItStands()
     QCOMPARE(m_cpu->programCounter().value, 0u);
     m_probe->target.setLinkBroken(true);
     QVERIFY(IProbe::isConnectionError(m_cpu->programCounter().status));
+}
+
+void TestCpuControl::encodesBreakpoints()
+{
+    QCOMPARE(fpb::compValue(0x08000100, false), 0x48000101u); // lower half
+    QCOMPARE(fpb::compValue(0x08000102, false), 0x88000101u); // upper half
+    QCOMPARE(fpb::compValue(0x08000102, true), 0x08000103u);
+    QCOMPARE(fpb::compValue(0x24000100, true), 0x24000101u);
+    QCOMPARE(fpb::breakpointCount(0x00000260), 6u); // Cortex-M4
+    QCOMPARE(fpb::breakpointCount(0x10000080), 8u); // Cortex-M7
+    QCOMPARE(fpb::breakpointCount(0x00001000), 16u);
+    QVERIFY(!fpb::isSecondVersion(0x00000260));
+    QVERIFY(fpb::isSecondVersion(0x10000080));
+}
+
+void TestCpuControl::reachesBreakpoints()
+{
+    QCOMPARE(m_cpu->breakpointCapacity().count, 6);
+    const std::vector<std::uint32_t> places{0x08000100, 0x08000202};
+    QVERIFY(m_cpu->setBreakpoints(places).done);
+    QVERIFY(isDebugEnabled());
+    QCOMPARE(m_cpu->read().state, CpuState::Running);
+    QVERIFY(waitForPause());
+    QCOMPARE(m_cpu->programCounter().value, 0x08000100u);
+    QVERIFY(m_cpu->isHeld());
+    QVERIFY(m_cpu->start().done);
+    QVERIFY(waitForPause());
+    QCOMPARE(m_cpu->programCounter().value, 0x08000202u);
+
+    // Removing them does not start the program.
+    QVERIFY(m_cpu->setBreakpoints({}).done);
+    QCOMPARE(m_cpu->read().state, CpuState::Paused);
+    QVERIFY(m_cpu->start().done);
+    QVERIFY(!waitForPause());
+    QVERIFY(!isDebugEnabled());
+    QVERIFY(!m_probe->target.wasInDanger());
+}
+
+void TestCpuControl::leavesBreakpointWhenStarting()
+{
+    // The same place again and again, as in a loop.
+    const std::vector<std::uint32_t> places{0x08000100};
+    QVERIFY(m_cpu->setBreakpoints(places).done);
+    for (int i = 0; i < 3; ++i) {
+        QVERIFY(waitForPause());
+        QVERIFY(m_cpu->start().done);
+        QCOMPARE(m_cpu->read().state, CpuState::Running);
+        QVERIFY(!(read(dhcsr::Address) & dhcsr::CMaskInts)); // interrupts work again
+        QVERIFY(read(fpb::CtrlAddress) & fpb::CtrlEnable);
+    }
+}
+
+void TestCpuControl::removesBreakpoints_data()
+{
+    QTest::addColumn<bool>("reached");
+    QTest::addColumn<bool>("disconnected");
+    QTest::newRow("running") << false << false;
+    QTest::newRow("at a breakpoint") << true << false;
+    QTest::newRow("running, reconnect") << false << true;
+    QTest::newRow("at a breakpoint, reconnect") << true << true;
+}
+
+void TestCpuControl::removesBreakpoints()
+{
+    QFETCH(const bool, reached);
+    QFETCH(const bool, disconnected);
+    const std::vector<std::uint32_t> places{0x08000100, 0x08000200};
+    QVERIFY(m_cpu->setBreakpoints(places).done);
+    if (reached) {
+        QTest::qSleep(350); // nobody noticed it yet
+    }
+    if (disconnected) {
+        m_probe->disconnect();
+    }
+    QVERIFY(m_cpu->release());
+    QCOMPARE(m_probe->connect(), ProbeStatus::Ok);
+    for (std::uint32_t i = 0; i < MockProbe::BreakpointCount; ++i) {
+        QCOMPARE(read(fpb::compAddress(i)), 0u);
+    }
+    QVERIFY(!(read(fpb::CtrlAddress) & fpb::CtrlEnable));
+    QVERIFY(!isHalted());
+    QVERIFY(!isDebugEnabled());
+    QVERIFY(!m_probe->target.wasInDanger());
+}
+
+void TestCpuControl::refusesImpossibleBreakpoints()
+{
+    const std::vector<std::uint32_t> many(7, 0x08000100);
+    const std::vector<std::uint32_t> inRam{0x20000100};
+    const std::vector<std::uint32_t> good{0x08000100};
+    for (const std::vector<std::uint32_t> &places : {many, inRam}) {
+        QVERIFY(m_cpu->setBreakpoints(good).done);
+        const CpuControl::Result result = m_cpu->setBreakpoints(places);
+        QVERIFY(!result.done);
+        QCOMPARE(result.status, ProbeStatus::Ok);
+        QCOMPARE(read(fpb::compAddress(0)), 0u);
+        QVERIFY(!isDebugEnabled());
+    }
+    // A target that ignores them.
+    m_probe->onWrite = [](std::uint32_t address, std::uint32_t) {
+        return address == fpb::Comp0Address ? std::optional(ProbeStatus::Ok) : std::nullopt;
+    };
+    QVERIFY(!m_cpu->setBreakpoints(good).done);
+    QVERIFY(!m_probe->target.wasInDanger());
+}
+
+void TestCpuControl::keepsBreakpointsAfterReset()
+{
+    const std::vector<std::uint32_t> places{0x08000100};
+    QVERIFY(m_cpu->setBreakpoints(places).done);
+    QVERIFY(m_cpu->stop().done);
+    QCOMPARE(m_cpu->read().state, CpuState::Stopped);
+    QCOMPARE(read(fpb::compAddress(0)), 0x48000101u);
+    QVERIFY(m_cpu->start().done);
+    QVERIFY(waitForPause());
+    // A chip that forgets them in a reset gets them again.
+    QCOMPARE(m_probe->target.writeMem32(fpb::compAddress(0), 0), ProbeStatus::Ok);
+    m_probe->target.resetTarget();
+    QVERIFY(m_cpu->read().wasReset);
+    QCOMPARE(read(fpb::compAddress(0)), 0x48000101u);
 }
 
 QTEST_GUILESS_MAIN(TestCpuControl)

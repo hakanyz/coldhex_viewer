@@ -131,9 +131,9 @@ PlotPanel::PlotPanel(QWidget *parent)
     m_levelsButton->setObjectName(QStringLiteral("measureLevels"));
     m_levelsButton->setText(tr("Value lines"));
     m_levelsButton->setToolTip(
-        tr("Two horizontal lines, C and D, to measure values in one graph.\n"
+        tr("Two horizontal lines in each graph, Y1 and Y2, to measure values.\n"
            "They start at the largest and smallest visible value.\n"
-           "Right click on another graph to move them there."));
+           "Right click on a graph to hide its lines."));
     m_levelsButton->setCheckable(true);
     m_levelsButton->hide();
     connect(m_levelsButton, &QToolButton::clicked, m_view, &PlotView::setMeasuringLevels);
@@ -271,7 +271,7 @@ void PlotPanel::updateMeasurement()
     };
     m_view->setTimeTexts({{timeText(a), timeText(b)}, differenceText(b - a, interval)});
     // The context menu can change them, too.
-    m_levelsButton->setChecked(m_view->levels().has_value());
+    m_levelsButton->setChecked(m_view->isMeasuringLevels());
 
     const std::vector<PlotSeries> series = m_view->visibleSeries();
     m_measureModel->measure(m_data, series, a, b);

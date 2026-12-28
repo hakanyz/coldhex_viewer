@@ -24,6 +24,7 @@ constexpr std::uint32_t MaxPadding = 1024;
 constexpr std::uint32_t MaxRegionSize = 64 * 1024 * 1024;
 
 constexpr auto MoveInterval = std::chrono::milliseconds(100);
+constexpr auto BreakpointDelay = std::chrono::milliseconds(300);
 
 bool isFpComp(std::uint32_t address)
 {
@@ -123,6 +124,7 @@ ProbeStatus MockProbe::readMem32(std::uint32_t address, std::span<std::uint32_t>
     if (const ProbeStatus status = checkAccess(address, 4); status != ProbeStatus::Ok) {
         return status;
     }
+    reachBreakpoint();
     moveValues();
     for (std::uint32_t &word : words) {
         if (const ProbeStatus status = readWord(address, word); status != ProbeStatus::Ok) {
@@ -150,6 +152,7 @@ ProbeStatus MockProbe::writeMem32(std::uint32_t address, std::uint32_t value)
     }
     if (address == dhcsr::Address) {
         writeDhcsr(value);
+        updateBreakpoints();
         return ProbeStatus::Ok;
     }
     if (address == dcrsr::Address) {
@@ -172,10 +175,12 @@ ProbeStatus MockProbe::writeMem32(std::uint32_t address, std::uint32_t value)
         if (value & fpb::CtrlKey) {
             m_fpbEnabled = (value & fpb::CtrlEnable) != 0;
         }
+        updateBreakpoints();
         return ProbeStatus::Ok;
     }
     if (isFpComp(address)) {
         m_fpComp[(address - fpb::Comp0Address) / 4] = value & FpCompMask;
+        updateBreakpoints();
         return ProbeStatus::Ok;
     }
     return writeRam(address, value, 4);
@@ -275,11 +280,51 @@ void MockProbe::writeDhcsr(std::uint32_t value)
     // Stepping runs one instruction and halts again. No code is executed here,
     // so the core is already back in the halted state.
     const bool stepped = wasHalted && (value & dhcsr::CStep);
+    if (stepped && !(value & dhcsr::CHalt)) {
+        m_programCounter += 2;
+    }
+    const std::vector<std::uint32_t> places = breakpoints();
+    if (wasHalted && !(value & dhcsr::CHalt)
+        && std::find(places.begin(), places.end(), m_programCounter) != places.end()) {
+        // It is still at a breakpoint, so it halts again at once.
+        m_dhcsr |= dhcsr::CHalt | dhcsr::SHalt;
+        return;
+    }
     if ((value & dhcsr::CHalt) || stepped) {
         m_dhcsr |= dhcsr::CHalt | dhcsr::SHalt;
         if (!wasHalted && !m_places.empty()) {
             m_programCounter = m_places[m_nextPlace++ % m_places.size()];
         }
+    }
+}
+
+std::vector<std::uint32_t> MockProbe::breakpoints() const
+{
+    std::vector<std::uint32_t> result;
+    for (const std::uint32_t value : m_fpComp) {
+        if (m_fpbEnabled && (value & fpb::CompEnable)) {
+            result.push_back((value & 0x1FFFFFFC) | (value & 0x80000000 ? 2 : 0));
+        }
+    }
+    return result;
+}
+
+void MockProbe::updateBreakpoints()
+{
+    m_breakpointTime = Clock::now() + BreakpointDelay;
+    m_wasInDanger = m_wasInDanger
+        || (!breakpoints().empty() && !(m_dhcsr & dhcsr::CDebugEn));
+}
+
+void MockProbe::reachBreakpoint()
+{
+    if ((m_dhcsr & dhcsr::SHalt) || !(m_dhcsr & dhcsr::CDebugEn)
+        || Clock::now() < m_breakpointTime) {
+        return;
+    }
+    if (const std::vector<std::uint32_t> places = breakpoints(); !places.empty()) {
+        m_programCounter = places[m_nextBreakpoint++ % places.size()];
+        m_dhcsr |= dhcsr::CHalt | dhcsr::SHalt;
     }
 }
 

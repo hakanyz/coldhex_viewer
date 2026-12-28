@@ -5,6 +5,7 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QTemporaryDir>
@@ -27,6 +28,8 @@ private slots:
     void valuesStandStill();
     void readingIsPausedInMenu();
     void keysControlTheTarget();
+    void connectsAsChosen();
+    void showsProjectInfoInOneLine();
 
 private:
     QAction *action(const QString &text) const
@@ -253,6 +256,69 @@ void TestMainWindow::keysControlTheTarget()
         }
     }
     QCOMPARE(keys.removeDuplicates(), 0);
+}
+
+void TestMainWindow::connectsAsChosen()
+{
+    QTemporaryDir folder;
+    m_window->useSettings(folder.path());
+    auto *choice = m_window->findChild<QComboBox *>("onConnect");
+    auto *probes = m_window->findChild<QComboBox *>("probe");
+    probes->setCurrentIndex(probes->count() - 1);
+    QCOMPARE(choice->currentText(), "Keep running");
+    connectMock(); // without a question
+    QVERIFY(!choice->isEnabled());
+    action("Disconnect")->trigger();
+    QTRY_VERIFY(choice->isEnabled());
+
+    choice->setCurrentIndex(1);
+    action("Connect")->trigger();
+    answer(QMessageBox::RejectRole);
+    QTest::qWait(300);
+    QVERIFY(isEnabled("Connect")); // not connected at all
+    action("Connect")->trigger();
+    answer(QMessageBox::AcceptRole);
+    QTRY_VERIFY(cpuText().contains("Paused"));
+    action("Stop")->trigger(); // once per connection is enough
+    QTRY_VERIFY(cpuText().contains("Stopped"));
+    action("Disconnect")->trigger();
+    QTRY_VERIFY(isEnabled("Connect"));
+
+    choice->setCurrentIndex(2);
+    action("Warn before Pause and Stop")->setChecked(false);
+    m_window->close();
+    m_window = std::make_unique<MainWindow>();
+    m_window->useSettings(folder.path());
+    m_window->show();
+    QTest::qWait(300);
+    QCOMPARE(m_window->findChild<QComboBox *>("onConnect")->currentText(),
+             "Stop at the beginning");
+    probes = m_window->findChild<QComboBox *>("probe");
+    probes->setCurrentIndex(probes->count() - 1);
+    action("Connect")->trigger();
+    QTRY_VERIFY(cpuText().contains("Stopped"));
+    // Another program for the mock probe connects again, but holds nothing.
+    m_window->openElf(COLDHEX_FIXTURE_DIR "/sample.elf");
+    QTRY_VERIFY(cpuText().contains("Running"));
+}
+
+void TestMainWindow::showsProjectInfoInOneLine()
+{
+    const auto info = [this] {
+        QStringList texts;
+        for (const QLabel *label : m_window->findChildren<QLabel *>("dim")) {
+            if (label->text().contains("variables") || label->text().contains("chip")) {
+                texts.append(label->text());
+            }
+        }
+        return texts;
+    };
+    m_window->openElf(COLDHEX_FIXTURE_DIR "/sample.elf");
+    QTRY_COMPARE(info(), QStringList{"10 variables"});
+    auto *chip = m_window->findChild<QLineEdit *>("chip");
+    chip->setText("STM32F407VE");
+    emit chip->editingFinished();
+    QTRY_COMPARE(info(), QStringList{QString::fromUtf8("10 variables \u00B7 There are no chip files")});
 }
 
 QTEST_MAIN(TestMainWindow)

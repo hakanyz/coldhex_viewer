@@ -48,6 +48,10 @@ target_link_libraries(coldhex_core
 
 # Threads and widgets. A library, so that the tests can use it.
 add_library(coldhex_ui STATIC
+    ui/BreakpointList.cpp
+    ui/BreakpointList.h
+    ui/BreakpointModel.cpp
+    ui/BreakpointModel.h
     ui/ChipListModel.h
     ui/CodeView.cpp
     ui/CodeView.h

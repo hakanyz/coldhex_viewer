@@ -43,7 +43,9 @@ All pictures show real values from an STM32F407, read with a CMSIS-DAP probe.
 **Control**
 
 - Starts, pauses and stops the program in the target, only when you ask for it
-- Lets a program that it holds run again before it disconnects
+- Shows the source code and the line where the program is paused
+- Stops at breakpoints in any file of the program
+- Removes its breakpoints and lets the program run again before it disconnects
 
 **Work without worries**
 
@@ -119,8 +121,17 @@ first.
 
 ### Start, pause and stop
 
-Connecting does not disturb the program in the target. These buttons control it,
-and the status bar shows its state as read from the chip:
+Connecting does not disturb the program in the target, unless you choose something
+else in **On connect**:
+
+| On connect | Effect |
+|---|---|
+| Keep running | The program is not touched |
+| Pause | It is held where it is |
+| Stop at the beginning | The chip is reset and waits before its first instruction |
+
+These buttons control the program, and the status bar shows its state as read from
+the chip:
 
 | Button | Key | Effect |
 |---|---|---|
@@ -134,7 +145,8 @@ and the status bar shows its state as read from the chip:
 control loops and protections stand still, but the hardware of the chip goes on:
 outputs keep their level and a running PWM continues. Stop resets the chip, so its
 pins are as after switching on. A warning asks before the first Pause or Stop of
-each connection; it can be turned off there, and on again in the **Target** menu.
+each connection, and before the first breakpoint. It can be turned off there, and on
+again in the **Target** menu.
 
 - If the probe is unplugged while the program is held, it stays held until the
   connection is back or the board is reset.
@@ -145,6 +157,37 @@ each connection; it can be turned off there, and on again in the **Target** menu
 **Target > Pause reading** stops only the update of the values; the program in the
 target keeps running. Ctrl+R loads the `.elf` file again, which also happens by
 itself after every build.
+
+### Source code and breakpoints
+
+The **Files** tab lists the files that are in the program, by folder and with their
+functions. Type a part of a name to find a file or function, and click it to open
+the code. It is only shown, not edited.
+
+The **Source** button shows and hides the code beside the watch list. When the
+program is paused, its line is marked. The place in the status bar, such as
+`Paused at main.c:257`, is a link to that line.
+
+| Action | Effect |
+|---|---|
+| Click beside a line number | Set or remove a breakpoint |
+| Ctrl+F | Find text in the file |
+| F3, Shift+F3 | Next and previous match |
+
+A small dot marks the lines where a breakpoint can be; the others have no code. The
+program stops before it executes the line, and Resume goes on. The button above the
+code lists the breakpoints of all files.
+
+- A chip has only a few breakpoints, usually 6 on a Cortex-M4.
+- After connecting, your breakpoints are off and shown as empty circles, so that an
+  old one cannot stop a motor by surprise. Click one to turn it on, or use the list.
+- If the probe is unplugged, breakpoints can stay in the chip until the connection is
+  back or the board is switched off.
+- With optimization (`-O1` and higher), the compiler moves and removes lines. Then
+  the marked line can jump, and some lines cannot have a breakpoint.
+- If a file is not found, for example because the program was built on another
+  computer, **Find it...** asks where it is. The other files of the project are then
+  found, too.
 
 ### Graphs
 
@@ -163,7 +206,8 @@ Click the line in the Plot column to change its color, style and marker.
 them. Drag a line or its letter. While the graph is live, the lines stay in
 their place on the screen; when it is stopped, they stay at their time. The arrow
 beside **Measure** chooses the columns, and a click on `B − A` another
-calculation. **Value lines** adds two horizontal lines, C and D, in one graph.
+calculation. **Value lines** adds two horizontal lines to each graph, Y1 and Y2, and
+shows their values and the difference ΔY.
 
 Frequency, period, pulse width and duty are averages of the complete periods
 between A and B. They need at least four samples per period; `–` means that there
@@ -198,8 +242,9 @@ example. Many SVD files do not tell this, so add such registers with care.
 - Values larger than 32 bits and structures are read in several steps, so the
   program may change them in between.
 - Compressed debug sections (`gcc -gz`) are not supported.
-- There are no breakpoints and no stepping, and ColdHex Viewer cannot write to
-  the Flash of the target.
+- There is no stepping from line to line, and ColdHex Viewer cannot write to the
+  Flash of the target.
+- Breakpoints are only possible in Flash on a Cortex-M0, M3 and M4.
 
 ## Build from source
 

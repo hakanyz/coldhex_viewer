@@ -24,7 +24,12 @@ private slots:
     void noticesLinkLossWithoutReads();
     void pauseStopsSnapshots();
     void controlsCpu();
+    void holdsCpuWhenConnecting_data();
+    void holdsCpuWhenConnecting();
     void tellsWhereCpuIsHeld();
+    void reachesBreakpoints();
+    void forgetsBreakpointsAfterLinkLoss();
+    void removesBreakpointsBeforeLeaving();
     void startsCpuBeforeLeaving_data();
     void startsCpuBeforeLeaving();
     void showsHeldCpuAfterReconnect();
@@ -201,6 +206,33 @@ void TestWorker::controlsCpu()
     QCOMPARE(resets.size(), 0);
 }
 
+void TestWorker::holdsCpuWhenConnecting_data()
+{
+    QTest::addColumn<CpuState>("wanted");
+    QTest::newRow("run") << CpuState::Running;
+    QTest::newRow("pause") << CpuState::Paused;
+    QTest::newRow("stop") << CpuState::Stopped;
+}
+
+void TestWorker::holdsCpuWhenConnecting()
+{
+    QFETCH(const CpuState, wanted);
+    PollingWorker worker;
+    QSignalSpy states(&worker, &PollingWorker::cpuStateChanged);
+    worker.setInterval(5);
+    worker.start(factory(), wanted);
+    QCOMPARE(states.last().at(0).value<CpuState>(), wanted);
+
+    // Not again after a lost connection: the user has started it meanwhile.
+    worker.startCpu();
+    m_probe->setLinkBroken(true);
+    QTRY_COMPARE(states.last().at(0).value<CpuState>(), CpuState::Unknown);
+    m_probe->setLinkBroken(false);
+    QTRY_COMPARE(states.last().at(0).value<CpuState>(), CpuState::Running);
+    QTest::qWait(300);
+    QCOMPARE(states.last().at(0).value<CpuState>(), CpuState::Running);
+}
+
 void TestWorker::tellsWhereCpuIsHeld()
 {
     PollingWorker worker;
@@ -262,6 +294,62 @@ bool isHalted(MockProbe &target)
 }
 
 } // namespace
+
+void TestWorker::reachesBreakpoints()
+{
+    PollingWorker worker;
+    QSignalSpy places(&worker, &PollingWorker::cpuHeldAt);
+    QSignalSpy capacity(&worker, &PollingWorker::breakpointCapacityFound);
+    QSignalSpy failures(&worker, &PollingWorker::breakpointsFailed);
+    worker.setInterval(5);
+    worker.setBreakpoints({0x08000100}); // not connected: nothing happens
+    bool wasKnown = false; // when the processor is shown as running
+    connect(&worker, &PollingWorker::cpuStateChanged, this,
+            [&] { wasKnown = wasKnown || !capacity.isEmpty(); });
+    worker.start(factory());
+    QVERIFY(wasKnown);
+    QCOMPARE(capacity.size(), 1);
+    QCOMPARE(capacity[0].at(0).toInt(), 6);
+    worker.setBreakpoints({0x08000100});
+    for (int i = 1; i <= 3; ++i) {
+        QTRY_COMPARE(places.size(), i); // each time again, also at the same place
+        QCOMPARE(places.last().at(0).toUInt(), 0x08000100u);
+        worker.startCpu();
+    }
+    worker.setBreakpoints(std::vector<quint32>(7, 0x08000100));
+    QCOMPARE(failures.size(), 1);
+}
+
+void TestWorker::forgetsBreakpointsAfterLinkLoss()
+{
+    PollingWorker worker;
+    QSignalSpy capacity(&worker, &PollingWorker::breakpointCapacityFound);
+    QSignalSpy states(&worker, &PollingWorker::stateChanged);
+    worker.setInterval(5);
+    worker.start(factory());
+    worker.setBreakpoints({0x08000100});
+    m_probe->setLinkBroken(true);
+    QTRY_COMPARE(states.last().at(0).value<State>(), State::Reconnecting);
+    m_probe->setLinkBroken(false);
+    QTRY_COMPARE(states.last().at(0).value<State>(), State::Connected);
+    QCOMPARE(capacity.size(), 2); // told again
+    QCOMPARE(word(cortexm::fpb::Comp0Address), 0u);
+    QVERIFY(!m_probe->wasInDanger());
+}
+
+void TestWorker::removesBreakpointsBeforeLeaving()
+{
+    const auto target = std::make_shared<MockProbe>();
+    auto worker = std::make_unique<PollingWorker>();
+    worker->start([&] { return std::make_unique<SharedProbe>(target); });
+    worker->setBreakpoints({0x08000100});
+    worker.reset(); // the program is closed
+    QVERIFY(!isHalted(*target));
+    std::array<std::uint32_t, 1> value{1};
+    QCOMPARE(target->readMem32(cortexm::fpb::Comp0Address, value), ProbeStatus::Ok);
+    QCOMPARE(value[0], 0u);
+    QVERIFY(!target->wasInDanger());
+}
 
 void TestWorker::startsCpuBeforeLeaving_data()
 {

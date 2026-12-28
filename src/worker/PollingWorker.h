@@ -52,8 +52,10 @@ public:
 public slots:
     // Searches USB and answers with probesFound().
     void findProbes();
-    // Replaces the current probe, if there is one.
-    void start(const ProbeFactory &createProbe);
+    // Replaces the current probe, if there is one. The processor is not touched,
+    // unless it shall be paused or stopped at once. After a lost connection, that
+    // is not done again.
+    void start(const ProbeFactory &createProbe, CpuState wanted = CpuState::Running);
     void stop();
     // 0 reads as fast as possible.
     void setInterval(int milliseconds);
@@ -69,6 +71,9 @@ public slots:
     void startCpu();
     void pauseCpu();
     void stopCpu();
+    // Replaces all breakpoints. They are removed before leaving the target, and
+    // also after a lost connection.
+    void setBreakpoints(const std::vector<quint32> &addresses);
     // The expected Flash content, see flashContent(). It is compared with the
     // target now and after every connect. Nothing is compared if it is empty.
     void setProgram(const std::vector<MemoryRegion> &program);
@@ -95,6 +100,11 @@ signals:
     void cpuHeldAt(quint32 address);
     // The target did not reach this state. `status` is Ok if it did not react.
     void cpuFailed(CpuState wanted, ProbeStatus status);
+    // After every connect, before the state of the processor. 0 if the target has no
+    // breakpoints.
+    void breakpointCapacityFound(int count);
+    // Then none is set. `status` is Ok if the target did not accept them.
+    void breakpointsFailed(ProbeStatus status);
     // The target was reset, but not by stopCpu().
     void cpuWasReset();
     // The processor is still held after stop(), it could not be reached.
@@ -123,6 +133,7 @@ private:
     void reportRepeatedReads();
     // Returns false if the link is lost.
     bool readCpuState(bool reportReset);
+    bool readBreakpointCapacity(); // the same
     void setCpuState(CpuState state);
     void finishCpuAction(CpuState wanted, CpuControl::Result result);
     void closeProbe();

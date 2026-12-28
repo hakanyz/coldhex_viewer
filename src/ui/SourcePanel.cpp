@@ -1,5 +1,7 @@
 #include "ui/SourcePanel.h"
 
+#include "ui/BreakpointList.h"
+#include "ui/BreakpointModel.h"
 #include "ui/CodeView.h"
 
 #include <QAction>
@@ -17,6 +19,7 @@
 #include <QStringDecoder>
 #include <QTabBar>
 #include <QTabWidget>
+#include <QTimer>
 #include <QToolButton>
 
 namespace {
@@ -107,8 +110,11 @@ void SourcePage::updateNotice()
     m_notice->setToolTip(QDir::toNativeSeparators(m_path.isEmpty() ? m_recordedPath : m_path));
 }
 
-SourcePanel::SourcePanel(QWidget *parent)
+SourcePanel::SourcePanel(BreakpointModel &breakpoints, QWidget *parent)
     : QGroupBox(tr("Source"), parent)
+    , m_breakpoints(breakpoints)
+    , m_breakpointButton(new QToolButton)
+    , m_breakpointList(new BreakpointList(breakpoints, this))
     , m_files(new QTabWidget)
     , m_empty(new QLabel(tr("Choose a file in the Files tab, or pause the program.")))
 {
@@ -128,6 +134,18 @@ SourcePanel::SourcePanel(QWidget *parent)
             searchText(); // the marks belong to the current file
         }
     });
+    m_breakpointButton->setObjectName(QStringLiteral("breakpointButton"));
+    m_breakpointButton->setToolTip(tr("The breakpoints of all files"));
+    m_files->setCornerWidget(m_breakpointButton);
+    connect(m_breakpointButton, &QToolButton::clicked, this,
+            [this] { m_breakpointList->showBelow(*m_breakpointButton); });
+    connect(m_breakpointList, &BreakpointList::opened, this, &SourcePanel::openFile);
+    connect(m_breakpointList, &BreakpointList::switchRequested, this,
+            &SourcePanel::breakpointSwitchRequested);
+    connect(m_breakpointList, &BreakpointList::allOnRequested, this,
+            &SourcePanel::allBreakpointsRequested);
+    connect(&breakpoints, &BreakpointModel::changed, this, &SourcePanel::showBreakpoints);
+    showBreakpoints();
     m_empty->setObjectName(QStringLiteral("dim"));
     m_empty->setAlignment(Qt::AlignCenter);
     m_empty->setWordWrap(true);
@@ -137,6 +155,26 @@ SourcePanel::SourcePanel(QWidget *parent)
     layout->addWidget(m_empty, 1);
     layout->addWidget(m_searchBar);
     updateEmpty();
+}
+
+void SourcePanel::setBreakpointCapacity(std::optional<int> count)
+{
+    m_breakpointCapacity = count;
+    showBreakpoints();
+}
+
+void SourcePanel::showBreakpoints()
+{
+    const int on = m_breakpoints.onCount();
+    m_breakpointButton->setText(
+        (m_breakpointCapacity ? tr("%1 of %2 breakpoints").arg(on).arg(*m_breakpointCapacity)
+                              : tr("Breakpoints: %1").arg(m_breakpoints.rowCount()))
+        + QStringLiteral(" \u25BE"));
+    for (int i = 0; i < m_files->count(); ++i) {
+        const QString &path = pageAt(i)->recordedPath();
+        pageAt(i)->code()->setBreakpoints(m_breakpoints.possibleLines(path),
+                                          m_breakpoints.linesOf(path));
+    }
 }
 
 SourcePage *SourcePanel::pageAt(int index) const
@@ -187,6 +225,10 @@ SourcePage *SourcePanel::open(const QString &recordedPath)
     auto *page = new SourcePage(recordedPath);
     connect(page, &SourcePage::searchRequested, this,
             [this, recordedPath] { search(recordedPath); });
+    connect(page->code(), &CodeView::breakpointClicked, this,
+            [this, recordedPath](int line) { emit breakpointClicked(recordedPath, line); });
+    page->code()->setBreakpoints(m_breakpoints.possibleLines(recordedPath),
+                                 m_breakpoints.linesOf(recordedPath));
     const int index = m_files->addTab(page, nameOf(recordedPath));
     m_files->setTabToolTip(index, recordedPath);
     m_files->setCurrentIndex(index);
@@ -331,6 +373,19 @@ void SourcePanel::showHeldLine(const QString &recordedPath, int line)
     SourcePage *page = open(recordedPath);
     page->load(m_finder, QFileInfo(m_programPath).lastModified());
     page->setHeldLine(line);
+}
+
+void SourcePanel::returnToHeldLine()
+{
+    for (int i = 0; i < m_files->count(); ++i) {
+        if (const int line = pageAt(i)->code()->heldLine(); line > 0) {
+            m_files->setCurrentIndex(i);
+            // Its size is only known after it is shown.
+            QTimer::singleShot(0, pageAt(i)->code(),
+                               [code = pageAt(i)->code(), line] { code->showLine(line); });
+            return;
+        }
+    }
 }
 
 void SourcePanel::clearHeldLine()
