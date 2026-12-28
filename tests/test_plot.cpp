@@ -1,5 +1,6 @@
 #include "core/ElfSymbolParser.h"
 #include "ui/MainWindow.h"
+#include "ui/MeasureModel.h"
 #include "ui/PlotPanel.h"
 #include "ui/PlotView.h"
 #include "ui/Theme.h"
@@ -12,6 +13,7 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QElapsedTimer>
+#include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
 #include <QPushButton>
@@ -37,6 +39,7 @@ private slots:
     void dataForgetsRemovedSeries();
     void dataHasALimit();
     void exportsCsv();
+    void dataMeasuresBetweenTimes();
 
     void viewDrawsEveryLine();
     void viewShowsSpikesWithManySamples();
@@ -52,6 +55,10 @@ private slots:
     void viewShowsEqualLines();
     void viewDrawsNoisyLinesFast();
     void viewHighlightsNamedLine();
+    void viewKeepsMeasuringLines();
+    void viewDragsMeasuringLines();
+    void modelShowsMeasuredValues();
+    void panelMeasures();
 
     void modelPlotsRowsThatAreNotVisible();
     void modelKeepsPlotsAfterRebuild();
@@ -175,6 +182,41 @@ void TestPlot::exportsCsv()
                            "0.000000,1.5,2\n"
                            "0.250000,0.10000000000000001,\n"
                            "1.000000,,0.33333333333333331\n");
+}
+
+void TestPlot::dataMeasuresBetweenTimes()
+{
+    PlotData data;
+    data.setSeries(twoSeries());
+    for (int i = 0; i < 10; ++i) {
+        data.append(100 + i, {{1, double(i)}, {2, i == 5 ? NAN : 7.0}});
+    }
+    // The sample at 102 is still valid at 102.5.
+    const auto result = data.statistics(1, 102.5, 105);
+    QVERIFY(result);
+    QCOMPARE(result->low, 2.0);
+    QCOMPARE(result->high, 5.0);
+    QCOMPARE(result->average, 3.5);
+    QCOMPARE(data.statistics(1, 102.2, 102.4)->average, 2.0);
+    QVERIFY(!data.statistics(1, 50, 60));
+    QCOMPARE(data.statistics(2, 104, 106)->average, 7.0);
+    QVERIFY(!data.statistics(2, 105, 105.5)); // could not be read
+    QVERIFY(!data.statistics(7, 0, 1000));
+    QCOMPARE(*data.sampleInterval(102.2, 102.4), 1.0);
+
+    // A pause is not a time between two samples.
+    data.breakLines();
+    data.append(500, {{1, 1}});
+    data.append(501, {{1, 2}});
+    QCOMPARE(*data.sampleInterval(100, 501), 1.0);
+
+    constexpr double Largest = std::numeric_limits<double>::max();
+    data.append(502, {{1, Largest}});
+    data.append(503, {{1, Largest}});
+    QVERIFY(std::isfinite(data.statistics(1, 502, 503)->average));
+
+    QCOMPARE(PlotData::valueText(4294967295.0), "4294967295");
+    QCOMPARE(PlotData::valueText(0.1f), "0.1");
 }
 
 void TestPlot::viewDrawsEveryLine()
@@ -600,6 +642,159 @@ void TestPlot::viewHighlightsNamedLine()
     QVERIFY(countPixels(graph(), Qt::red) > normal);
     moveMouse(view, {300, 150});
     QVERIFY(!view.highlighted());
+}
+
+void TestPlot::viewKeepsMeasuringLines()
+{
+    PlotData data;
+    data.setSeries(twoSeries());
+    for (int i = 0; i <= 1000; ++i) {
+        data.append(i * 0.1, {{1, double(i)}, {2, 5}});
+    }
+    PlotView view(data);
+    view.resize(600, 300);
+    view.setMeasuring(true);
+    QCOMPARE(view.lineTimes()[0], 92.5);
+    QCOMPARE(view.lineTimes()[1], 97.5);
+
+    // Live: they stay on the screen while the samples move.
+    data.append(101, {{1, 0}, {2, 5}});
+    QCOMPARE(view.lineTimes()[0], 93.5);
+    QCOMPARE(view.lineTimes()[1], 98.5);
+
+    // Stopped: they stay at their time, also when zooming.
+    view.setFollowing(false);
+    data.append(102, {{1, 0}, {2, 5}});
+    view.setSpan(1);
+    QCOMPARE(view.lineTimes()[0], 93.5);
+    QCOMPARE(view.lineTimes()[1], 98.5);
+    view.grab(); // both are outside
+
+    // Live again: the same places as before.
+    view.setSpan(10);
+    view.setFollowing(true);
+    QCOMPARE(view.lineTimes()[0], 94.5);
+    QCOMPARE(view.lineTimes()[1], 99.5);
+
+    view.setMeasuring(false);
+    const QImage without = view.grab().toImage();
+    view.setMeasuring(true);
+    QVERIFY(view.grab().toImage() != without);
+}
+
+void TestPlot::viewDragsMeasuringLines()
+{
+    PlotData data;
+    data.setSeries({{1, "a", Qt::red}});
+    for (int i = 0; i <= 1000; ++i) {
+        data.append(i * 0.1, {{1, double(i)}});
+    }
+    PlotView view(data);
+    view.resize(590, 200); // 50 pixels per second, from x = 76 to x = 575
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    view.setMeasuring(true);
+    const auto drag = [&](QPoint from, QPoint to) {
+        QTest::mousePress(&view, Qt::LeftButton, {}, from);
+        moveMouse(view, to, Qt::LeftButton);
+        QTest::mouseRelease(&view, Qt::LeftButton, {}, to);
+    };
+    const auto xOf = [](double time) { return qRound(575 - (100 - time) * 49.9); };
+
+    // Grabbed beside the line: it moves as far as the mouse.
+    const int a = xOf(92.5);
+    drag({a + 3, 100}, {a + 103, 100});
+    QVERIFY(std::abs(view.lineTimes()[0] - 94.5) < 0.01);
+    QCOMPARE(view.lineTimes()[1], 97.5);
+    QVERIFY(view.isFollowing());
+    // Not past the border.
+    drag({xOf(97.5), 100}, {2000, 100});
+    QCOMPARE(view.lineTimes()[1], 100.0);
+
+    // Beside the lines, the view moves; now it is stopped.
+    drag({200, 100}, {210, 100});
+    QVERIFY(!view.isFollowing());
+
+    // Outside of the visible time, the letters at the left border bring the
+    // lines back, one after the other.
+    view.setFollowing(true);
+    view.setLineTime(0, 20);
+    view.setLineTime(1, 30);
+    drag({76 + 9, 190}, {300, 190});
+    drag({76 + 9, 190}, {400, 190});
+    QVERIFY(std::abs(view.lineTimes()[0] - (100 - 275 / 49.9)) < 0.01);
+    QVERIFY(std::abs(view.lineTimes()[1] - (100 - 175 / 49.9)) < 0.01);
+
+    // At the same time, each one can still be taken by its letter.
+    view.setLineTime(0, 95);
+    view.setLineTime(1, 95);
+    drag({xOf(95) + 9, 190}, {xOf(95) + 59, 190});
+    QCOMPARE(view.lineTimes()[0], 95.0);
+    QVERIFY(view.lineTimes()[1] > 95.9);
+}
+
+void TestPlot::modelShowsMeasuredValues()
+{
+    PlotData data;
+    data.setSeries(twoSeries());
+    for (int i = 0; i < 10; ++i) {
+        data.append(i, {{1, i * 0.5}});
+    }
+    MeasureModel model;
+    model.measure(data, 6, 2);
+    QCOMPARE(model.rowCount(), 2);
+    const auto text = [&](int row, int column) {
+        return model.index(row, column).data().toString();
+    };
+    QCOMPARE(text(0, MeasureModel::Name), "a");
+    QCOMPARE(text(0, MeasureModel::ValueA), "3");
+    QCOMPARE(text(0, MeasureModel::ValueB), "1");
+    QCOMPARE(text(0, MeasureModel::Difference), "-2");
+    QCOMPARE(text(0, MeasureModel::Minimum), "1");
+    QCOMPARE(text(0, MeasureModel::Maximum), "3");
+    QCOMPARE(text(0, MeasureModel::Average), "2");
+    QCOMPARE(text(1, MeasureModel::ValueA), "–"); // no samples
+    QCOMPARE(text(1, MeasureModel::Average), "–");
+    data.setSeries({});
+    model.measure(data, 6, 2);
+    QCOMPARE(model.rowCount(), 0);
+}
+
+void TestPlot::panelMeasures()
+{
+    PlotPanel panel;
+    panel.resize(1000, 400);
+    panel.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&panel));
+    auto *view = panel.findChild<PlotView *>("plot");
+    auto *button = panel.findChild<QToolButton *>("measure");
+    auto *times = panel.findChild<QLabel *>("measuredTimes");
+    QVERIFY(!times->isVisible());
+    button->click(); // without variables
+    button->click();
+
+    panel.setSeries({{1, "a", Qt::red}});
+    for (int i = 0; i <= 10'000; ++i) {
+        panel.addSamples(50 + i * 0.001, {{1, double(i)}});
+    }
+    button->click();
+    QVERIFY(times->isVisible());
+    view->setLineTime(0, 55);
+    view->setLineTime(1, 55.02);
+    QVERIFY2(times->text().contains("A  5.0000 s"), qPrintable(times->text()));
+    QVERIFY2(times->text().contains("Δt  20.00 ms ± 1.00 ms"), qPrintable(times->text()));
+    QVERIFY2(times->text().contains("1/Δt  50 Hz"), qPrintable(times->text()));
+    view->setLineTime(1, 55.0001);
+    QVERIFY2(times->text().contains("1/Δt  –"), qPrintable(times->text()));
+
+    // Live: updated without touching the lines.
+    const QString before = times->text();
+    panel.addSamples(61, {{1, 3}});
+    QTRY_VERIFY(times->text() != before);
+
+    button->click();
+    QVERIFY(!times->isVisible());
+    QVERIFY(!view->isMeasuring());
 }
 
 void TestPlot::modelPlotsRowsThatAreNotVisible()

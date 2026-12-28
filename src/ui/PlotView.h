@@ -6,12 +6,17 @@
 #include <QTimer>
 #include <QWidget>
 
+#include <array>
+
 // Draws PlotData over time. The wheel zooms, dragging moves back in time, and a
 // double click returns to the latest samples.
 //
 // With Ctrl, the wheel and dragging change the range of the values instead.
 // Dragging the value axis stretches it, and a double click on it returns to the
 // automatic range. The context menu asks for a fixed range.
+//
+// Two lines, A and B, can be dragged to measure. They stay at their place on the
+// screen while the samples move, and at their time when the view is stopped.
 //
 // With the mouse on the name of a line, the other lines of its graph are dimmed.
 class PlotView : public QWidget
@@ -59,11 +64,22 @@ public:
 
     double endTime() const;
 
+    // Shows the lines A and B, inside the visible time.
+    void setMeasuring(bool measuring);
+    bool isMeasuring() const { return m_lines.has_value(); }
+    // The times of A and B. Zero without the lines.
+    std::array<double, 2> lineTimes() const;
+    void setLineTime(std::size_t line, double time);
+
     std::optional<int> highlighted() const { return m_highlighted; }
 
 signals:
     void zoomed();
     void followingChanged(bool following);
+    // Something changed: samples, view or variables. Not more often than the
+    // picture is drawn.
+    void refreshed();
+    void linesMoved();
 
 protected:
     void paintEvent(QPaintEvent *event) override;
@@ -89,7 +105,7 @@ private:
         QString text{};
         QRect rect{}; // sample and text
     };
-    enum class Drag { None, Time, MoveValues, StretchValues };
+    enum class Drag { None, Time, MoveValues, StretchValues, Line };
 
     // Drops removed variables and adds a graph for each new one.
     void updateGraphs();
@@ -104,6 +120,12 @@ private:
     double timeAt(double x) const;
     double xOf(double time) const;
     void setEnd(double time);
+    // To be called before the view starts or stops following.
+    void convertLines();
+    // Where the letters of A and B are: beside their line, or at the border if
+    // the line is outside of the visible time.
+    std::array<QRect, 2> lineLabels() const;
+    std::optional<std::size_t> lineAt(QPoint position) const;
     std::vector<LegendItem> legendItems(const Lane &lane) const;
     void drawLane(QPainter &painter, const Lane &lane);
     void drawLine(QPainter &painter, const PlotSeries &series, const QRect &rect,
@@ -111,6 +133,8 @@ private:
     void drawMarkers(QPainter &painter, const PlotSeries &series, const QRect &rect,
                      ValueRange range);
     void drawLegend(QPainter &painter, const Lane &lane);
+    void drawMeasuredTime(QPainter &painter, const QRect &rect);
+    void drawLineLabels(QPainter &painter);
     void drawTimeAxis(QPainter &painter, const QRect &rect);
     QPolygonF outline(std::span<const PlotPoint> points, const QRect &rect, ValueRange range) const;
 
@@ -120,6 +144,9 @@ private:
     bool m_separate = true;
     std::vector<Graph> m_graphs;
     std::optional<ValueRange> m_commonRange;
+    // Following: the time from the line to the right border. Otherwise the time
+    // of the line.
+    std::optional<std::array<double, 2>> m_lines;
     std::optional<int> m_cursorX;
     std::optional<int> m_highlighted; // id of the variable
     Drag m_drag = Drag::None;
@@ -127,6 +154,8 @@ private:
     double m_dragEnd = 0;
     Lane m_dragLane;
     ValueRange m_dragRange;
+    std::size_t m_dragLine = 0;
+    double m_dragOffset = 0; // from the line to the mouse
     QTimer m_refreshTimer;
 };
 

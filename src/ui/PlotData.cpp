@@ -122,6 +122,58 @@ std::optional<double> PlotData::valueAt(int seriesId, double time) const
     return std::prev(next)->value;
 }
 
+std::optional<ValueStatistics> PlotData::statistics(int seriesId, double from, double to) const
+{
+    const std::span<const PlotPoint> all = points(seriesId);
+    auto first = std::upper_bound(all.begin(), all.end(), from, isAfter);
+    const auto last = std::upper_bound(first, all.end(), to, isAfter);
+    if (first != all.begin()) {
+        --first;
+    }
+    std::optional<ValueStatistics> result;
+    double count = 0;
+    for (const PlotPoint &point : std::span<const PlotPoint>(first, last)) {
+        if (std::isnan(point.value)) {
+            continue;
+        }
+        if (!result) {
+            result = {point.value, point.value, 0};
+        }
+        result->low = std::min(result->low, point.value);
+        result->high = std::max(result->high, point.value);
+        // A sum of very large values would be infinite.
+        ++count;
+        result->average += point.value / count - result->average / count;
+    }
+    return result;
+}
+
+std::optional<double> PlotData::sampleInterval(double from, double to) const
+{
+    std::optional<double> result;
+    for (const PlotSeries &item : m_series) {
+        const std::span<const PlotPoint> part = pointsBetween(item.id, from, to);
+        double sum = 0;
+        int count = 0;
+        for (std::size_t i = 1; i < part.size(); ++i) {
+            if (!std::isnan(part[i - 1].value) && !std::isnan(part[i].value)) {
+                sum += part[i].time - part[i - 1].time;
+                ++count;
+            }
+        }
+        if (count > 0) {
+            result = std::max(result.value_or(0), sum / count);
+        }
+    }
+    return result;
+}
+
+QString PlotData::valueText(double value)
+{
+    const bool isInteger = std::abs(value) < 1e15 && value == std::trunc(value);
+    return isInteger ? QString::number(value, 'f', 0) : QString::number(value, 'g', 7);
+}
+
 QString PlotData::toCsv() const
 {
     const auto quoted = [](QString name) {

@@ -38,6 +38,11 @@ constexpr double MarkerDistance = 90; // pixels
 constexpr QColor Background(0x18, 0x19, 0x1B);
 constexpr QColor Grid(0x2E, 0x30, 0x34);
 constexpr QColor Cursor(0x6B, 0x6E, 0x73);
+constexpr QColor MeasuringLine(0xF2, 0xF3, 0xF5);
+constexpr QColor MeasuredTime(0xFF, 0xFF, 0xFF, 16);
+
+constexpr int LineLabelWidth = 18;
+constexpr int LineGrabDistance = 5; // pixels
 
 // Whether the numbers are exact enough to draw this range.
 bool isDrawable(const ValueRange &range)
@@ -81,6 +86,7 @@ PlotView::PlotView(const PlotData &data, QWidget *parent)
     m_refreshTimer.setSingleShot(true);
     m_refreshTimer.setInterval(RefreshInterval);
     connect(&m_refreshTimer, &QTimer::timeout, this, qOverload<>(&QWidget::update));
+    connect(&m_refreshTimer, &QTimer::timeout, this, &PlotView::refreshed);
     updateGraphs();
 }
 
@@ -104,6 +110,7 @@ void PlotView::setFollowing(bool following)
     if (following == isFollowing()) {
         return;
     }
+    convertLines();
     if (following) {
         m_fixedEnd.reset();
     } else {
@@ -316,11 +323,103 @@ void PlotView::setEnd(double time)
     }
     // Leave something to see when dragging past the beginning.
     const bool wasFollowing = isFollowing();
+    if (wasFollowing) {
+        convertLines();
+    }
     m_fixedEnd = std::max(time, std::min(m_data.origin() + m_span / 10, *last));
     if (wasFollowing) {
         emit followingChanged(false);
     }
     refresh();
+}
+
+void PlotView::setMeasuring(bool measuring)
+{
+    if (measuring == isMeasuring()) {
+        return;
+    }
+    if (measuring) {
+        m_lines.emplace();
+        setLineTime(0, endTime() - m_span * 0.75);
+        setLineTime(1, endTime() - m_span * 0.25);
+    } else {
+        m_lines.reset();
+    }
+    refresh();
+}
+
+std::array<double, 2> PlotView::lineTimes() const
+{
+    if (!m_lines) {
+        return {};
+    }
+    const double end = endTime();
+    return isFollowing() ? std::array{end - (*m_lines)[0], end - (*m_lines)[1]} : *m_lines;
+}
+
+void PlotView::setLineTime(std::size_t line, double time)
+{
+    if (m_lines) {
+        m_lines->at(line) = isFollowing() ? endTime() - time : time;
+        emit linesMoved();
+        refresh();
+    }
+}
+
+void PlotView::convertLines()
+{
+    if (m_lines) {
+        // The same calculation in both directions.
+        for (double &line : *m_lines) {
+            line = endTime() - line;
+        }
+    }
+}
+
+std::array<QRect, 2> PlotView::lineLabels() const
+{
+    const std::array<double, 2> times = lineTimes();
+    const std::size_t left = times[0] <= times[1] ? 0 : 1;
+    const std::size_t right = 1 - left;
+    const QRect area = plotArea();
+    const QRect axis = timeAxis();
+    // The labels are on the outer sides, so they do not cover each other.
+    const auto clamped = [&](double x, int low, int high) {
+        return static_cast<int>(std::clamp(x, double(low), double(std::max(low, high))));
+    };
+    const int border = area.right() + 1;
+    const int leftX = clamped(std::round(xOf(times[left])) - LineLabelWidth, area.left(),
+                              border - 2 * LineLabelWidth);
+    const int rightX = clamped(std::round(xOf(times[right])), leftX + LineLabelWidth,
+                               border - LineLabelWidth);
+    std::array<QRect, 2> result;
+    result[left] = QRect(leftX, axis.top() + 2, LineLabelWidth, axis.height() - 4);
+    result[right] = QRect(rightX, axis.top() + 2, LineLabelWidth, axis.height() - 4);
+    return result;
+}
+
+std::optional<std::size_t> PlotView::lineAt(QPoint position) const
+{
+    if (!m_lines || m_data.series().empty()) {
+        return std::nullopt;
+    }
+    const std::array<QRect, 2> labels = lineLabels();
+    for (std::size_t i = 0; i < labels.size(); ++i) {
+        if (labels[i].contains(position)) {
+            return i;
+        }
+    }
+    const QRect area = plotArea();
+    if (position.x() < area.left() || position.x() > area.right()) {
+        return std::nullopt;
+    }
+    const std::array<double, 2> times = lineTimes();
+    const double a = std::abs(xOf(times[0]) - position.x());
+    const double b = std::abs(xOf(times[1]) - position.x());
+    if (std::min(a, b) > LineGrabDistance) {
+        return std::nullopt;
+    }
+    return a <= b ? 0 : 1;
 }
 
 void PlotView::paintEvent(QPaintEvent *)
@@ -340,6 +439,9 @@ void PlotView::paintEvent(QPaintEvent *)
     const QRect axis = timeAxis();
     painter.fillRect(0, axis.top(), width(), height() - axis.top(), Background);
     drawTimeAxis(painter, axis);
+    if (m_lines) {
+        drawLineLabels(painter);
+    }
 }
 
 void PlotView::drawLane(QPainter &painter, const Lane &lane)
@@ -394,6 +496,9 @@ void PlotView::drawLane(QPainter &painter, const Lane &lane)
     }
     for (const PlotSeries &item : series) {
         drawMarkers(painter, item, rect, view);
+    }
+    if (m_lines) {
+        drawMeasuredTime(painter, rect);
     }
     painter.restore();
 
@@ -523,12 +628,9 @@ std::vector<PlotView::LegendItem> PlotView::legendItems(const Lane &lane) const
     int x = rect.left();
     for (const PlotSeries &item : lane.series) {
         const auto value = m_data.valueAt(item.id, time);
-        // All digits of an integer, but not the rounding of a float.
-        const bool isInteger = value && std::abs(*value) < 1e15 && *value == std::trunc(*value);
-        const QString text = value ? QStringLiteral("%1 = %2").arg(
-                                         item.name, isInteger ? QString::number(*value, 'f', 0)
-                                                              : QString::number(*value, 'g', 7))
-                                   : item.name;
+        const QString text = value
+            ? QStringLiteral("%1 = %2").arg(item.name, PlotData::valueText(*value))
+            : item.name;
         const int width = plotstyle::sampleSize(item.style).width() + 5
             + fontMetrics().horizontalAdvance(text) + 4;
         items.push_back({item, text, QRect(x, rect.top(), width, rect.height())});
@@ -559,16 +661,56 @@ void PlotView::drawLegend(QPainter &painter, const Lane &lane)
     }
 }
 
+void PlotView::drawMeasuredTime(QPainter &painter, const QRect &rect)
+{
+    painter.setRenderHint(QPainter::Antialiasing, false);
+    std::array<int, 2> x{};
+    const std::array<double, 2> times = lineTimes();
+    for (std::size_t i = 0; i < x.size(); ++i) {
+        // Lines far outside would be too large for the painter.
+        x[i] = static_cast<int>(
+            std::clamp(std::round(xOf(times[i])), rect.left() - 10.0, rect.right() + 10.0));
+    }
+    painter.fillRect(QRect(QPoint(std::min(x[0], x[1]), rect.top()),
+                           QPoint(std::max(x[0], x[1]), rect.bottom())),
+                     MeasuredTime);
+    for (std::size_t i = 0; i < x.size(); ++i) {
+        painter.setPen(QPen(MeasuringLine, 1, i == 0 ? Qt::SolidLine : Qt::DashLine));
+        painter.drawLine(x[i], rect.top(), x[i], rect.bottom());
+    }
+}
+
+void PlotView::drawLineLabels(QPainter &painter)
+{
+    const std::array<QRect, 2> labels = lineLabels();
+    const std::array<double, 2> times = lineTimes();
+    const QRect area = plotArea();
+    for (std::size_t i = 0; i < labels.size(); ++i) {
+        const double x = xOf(times[i]);
+        const bool isVisible = x >= area.left() - 0.5 && x <= area.right() + 0.5;
+        painter.fillRect(labels[i], isVisible ? MeasuringLine : Cursor);
+        painter.setPen(isVisible ? Background : MeasuringLine);
+        painter.drawText(labels[i], Qt::AlignCenter, i == 0 ? tr("A") : tr("B"));
+    }
+}
+
 void PlotView::drawTimeAxis(QPainter &painter, const QRect &rect)
 {
     const double origin = m_data.origin();
     const double end = endTime() - origin;
     const double step = niceStep(m_span, rect.width() / 100);
+    const std::array<QRect, 2> labels = m_lines ? lineLabels() : std::array<QRect, 2>{};
     painter.setPen(theme::DimText);
     for (double tick = std::max(std::ceil((end - m_span) / step), 0.0) * step; tick <= end;
          tick += step) {
-        painter.drawText(QRect(qRound(xOf(origin + tick)) - 45, rect.top(), 90, rect.height()),
-                         Qt::AlignCenter, tr("%1 s").arg(tickText(tick, step)));
+        const QString text = tr("%1 s").arg(tickText(tick, step));
+        const QRect box(qRound(xOf(origin + tick)) - 45, rect.top(), 90, rect.height());
+        // Not half covered by the letter of a measuring line.
+        const QRect used = painter.boundingRect(box, Qt::AlignCenter, text);
+        if (std::none_of(labels.begin(), labels.end(),
+                         [&](const QRect &label) { return label.intersects(used); })) {
+            painter.drawText(box, Qt::AlignCenter, text);
+        }
     }
     if (m_cursorX) {
         const QString text = tr("%1 s").arg(timeAt(*m_cursorX) - origin, 0, 'f', 3);
@@ -623,6 +765,15 @@ void PlotView::mousePressEvent(QMouseEvent *event)
     m_drag = Drag::Time;
     m_dragStart = event->position().toPoint();
     m_dragEnd = endTime();
+    if (const auto line = lineAt(m_dragStart);
+        line && !(event->modifiers() & Qt::ControlModifier)) {
+        m_drag = Drag::Line;
+        m_dragLine = *line;
+        // A line outside of the visible time comes to the mouse.
+        const double offset = m_dragStart.x() - xOf(lineTimes()[*line]);
+        m_dragOffset = std::abs(offset) <= LineLabelWidth ? offset : 0;
+        return;
+    }
     const bool onAxis = m_dragStart.x() < plotArea().left();
     if (onAxis || (event->modifiers() & Qt::ControlModifier)) {
         const auto lane = laneAt(m_dragStart.y());
@@ -644,7 +795,9 @@ void PlotView::mouseMoveEvent(QMouseEvent *event)
     const double size = m_dragRange.high - m_dragRange.low;
     switch (m_drag) {
     case Drag::None:
-        if (position.x() < area.left() && laneAt(position.y())) {
+        if (lineAt(position) && !(event->modifiers() & Qt::ControlModifier)) {
+            setCursor(Qt::SizeHorCursor);
+        } else if (position.x() < area.left() && laneAt(position.y())) {
             setCursor(Qt::SizeVerCursor);
         } else {
             unsetCursor();
@@ -680,8 +833,14 @@ void PlotView::mouseMoveEvent(QMouseEvent *event)
             setFixedRange(m_dragLane.scaleId, ValueRange{middle - half, middle + half});
         }
         break;
+    case Drag::Line:
+        if (moved.x() != 0) {
+            setLineTime(m_dragLine, timeAt(std::clamp(position.x() - m_dragOffset,
+                                                      double(area.left()), double(area.right()))));
+        }
+        break;
     }
-    m_cursorX = position.x() >= area.left() && position.x() <= area.right()
+    m_cursorX = m_drag != Drag::Line && position.x() >= area.left() && position.x() <= area.right()
         ? std::optional(position.x())
         : std::nullopt;
     refresh();
