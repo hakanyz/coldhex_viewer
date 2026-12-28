@@ -24,5 +24,9 @@
         <file>icons/remove@2x.png</file>
         <file>icons/search.png</file>
         <file>icons/search@2x.png</file>
+        <file>icons/start.png</file>
+        <file>icons/start@2x.png</file>
+        <file>icons/stop.png</file>
+        <file>icons/stop@2x.png</file>
     </qresource>
 </RCC>

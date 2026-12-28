@@ -11,7 +11,7 @@
 #include <vector>
 
 // Virtual Cortex-M4 target, used for tests and for running without hardware.
-// It models RAM, DHCSR and the FPB registers. It does not execute code, so a
+// It models RAM, resets, DHCSR and the FPB registers. It does not execute code, so a
 // breakpoint can be set but is never hit.
 class MockProbe final : public IProbe
 {
@@ -47,6 +47,10 @@ public:
     // LinkLost until the link is restored and connect() is called again.
     void setLinkBroken(bool broken);
 
+    // A reset that nobody asked for, as by a watchdog. The memory gets its
+    // initial content.
+    void resetTarget();
+
 private:
     using Clock = std::chrono::steady_clock;
 
@@ -64,10 +68,13 @@ private:
     void moveValues();
 
     std::vector<Ram> m_ram; // sorted by address
+    std::vector<Ram> m_initialRam;
     std::vector<MovingValue> m_movingValues;
     Clock::time_point m_lastMove = Clock::now();
     std::uint32_t m_moveCount = 0;
     std::uint32_t m_dhcsr = 0;
+    std::uint32_t m_demcr = 0;
+    bool m_wasReset = false; // S_RESET_ST
     bool m_fpbEnabled = false;
     std::array<std::uint32_t, BreakpointCount> m_fpComp{};
     bool m_connected = false;

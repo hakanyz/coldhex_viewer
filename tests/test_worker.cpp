@@ -23,6 +23,12 @@ private slots:
     void reconnectsAfterLinkLoss();
     void noticesLinkLossWithoutReads();
     void pauseStopsSnapshots();
+    void controlsCpu();
+    void startsCpuBeforeLeaving_data();
+    void startsCpuBeforeLeaving();
+    void showsHeldCpuAfterReconnect();
+    void warnsIfCpuIsLeftHeld();
+    void reportsResetOfTarget();
     void samplesFast_data();
     void samplesFast();
     void readsOnlyFastRangesOften();
@@ -166,6 +172,150 @@ void TestWorker::noticesLinkLossWithoutReads()
     worker.start(factory());
     m_probe->setLinkBroken(true);
     QTRY_COMPARE(states.last().at(0).value<State>(), State::Reconnecting);
+}
+
+void TestWorker::controlsCpu()
+{
+    PollingWorker worker;
+    QSignalSpy states(&worker, &PollingWorker::cpuStateChanged);
+    QSignalSpy failures(&worker, &PollingWorker::cpuFailed);
+    QSignalSpy resets(&worker, &PollingWorker::cpuWasReset);
+    worker.pauseCpu(); // not connected: nothing happens
+    worker.setInterval(5);
+    worker.start(factory());
+    worker.pauseCpu();
+    worker.startCpu();
+    worker.stopCpu();
+    worker.startCpu();
+    QTest::qWait(500); // reading the state again changes nothing
+    worker.stop();
+    std::vector<CpuState> seen;
+    for (const QList<QVariant> &state : states) {
+        seen.push_back(state.at(0).value<CpuState>());
+    }
+    QCOMPARE(seen, (std::vector<CpuState>{CpuState::Running, CpuState::Paused, CpuState::Running,
+                                          CpuState::Stopped, CpuState::Running,
+                                          CpuState::Unknown}));
+    QCOMPARE(failures.size(), 0);
+    QCOMPARE(resets.size(), 0);
+}
+
+namespace {
+
+// Outlives the probe of the worker, to look at the target afterwards.
+class SharedProbe : public IProbe
+{
+public:
+    explicit SharedProbe(std::shared_ptr<MockProbe> target) : m_target(std::move(target)) {}
+
+    ProbeStatus connect() override { return m_target->connect(); }
+    void disconnect() override { m_target->disconnect(); }
+    bool isConnected() const override { return m_target->isConnected(); }
+    ProbeStatus readMem32(std::uint32_t address, std::span<std::uint32_t> words) override
+    {
+        return m_target->readMem32(address, words);
+    }
+    ProbeStatus writeMem8(std::uint32_t address, std::uint8_t value) override
+    {
+        return m_target->writeMem8(address, value);
+    }
+    ProbeStatus writeMem16(std::uint32_t address, std::uint16_t value) override
+    {
+        return m_target->writeMem16(address, value);
+    }
+    ProbeStatus writeMem32(std::uint32_t address, std::uint32_t value) override
+    {
+        return m_target->writeMem32(address, value);
+    }
+
+private:
+    std::shared_ptr<MockProbe> m_target;
+};
+
+bool isHalted(MockProbe &target)
+{
+    std::array<std::uint32_t, 1> value{};
+    return target.connect() == ProbeStatus::Ok
+        && target.readMem32(cortexm::dhcsr::Address, value) == ProbeStatus::Ok
+        && (value[0] & cortexm::dhcsr::SHalt);
+}
+
+} // namespace
+
+void TestWorker::startsCpuBeforeLeaving_data()
+{
+    QTest::addColumn<bool>("stopped");
+    QTest::addColumn<bool>("destroyed");
+    QTest::newRow("paused, disconnect") << false << false;
+    QTest::newRow("stopped, disconnect") << true << false;
+    QTest::newRow("paused, program closed") << false << true;
+    QTest::newRow("stopped, program closed") << true << true;
+}
+
+void TestWorker::startsCpuBeforeLeaving()
+{
+    QFETCH(const bool, stopped);
+    QFETCH(const bool, destroyed);
+    const auto target = std::make_shared<MockProbe>();
+    auto worker = std::make_unique<PollingWorker>();
+    worker->start([&] { return std::make_unique<SharedProbe>(target); });
+    stopped ? worker->stopCpu() : worker->pauseCpu();
+    QVERIFY(isHalted(*target));
+    if (destroyed) {
+        worker.reset();
+    } else {
+        worker->stop();
+    }
+    QVERIFY(!isHalted(*target));
+}
+
+void TestWorker::showsHeldCpuAfterReconnect()
+{
+    PollingWorker worker;
+    QSignalSpy states(&worker, &PollingWorker::cpuStateChanged);
+    worker.setInterval(5);
+    worker.start(factory());
+    worker.stopCpu();
+    states.clear();
+    m_probe->setLinkBroken(true);
+    QTRY_COMPARE(states.size(), 1);
+    QCOMPARE(states.takeFirst().at(0).value<CpuState>(), CpuState::Unknown);
+    m_probe->setLinkBroken(false);
+    QTRY_COMPARE(states.size(), 1);
+    QCOMPARE(states.takeFirst().at(0).value<CpuState>(), CpuState::Stopped);
+    worker.startCpu();
+    QCOMPARE(states.takeFirst().at(0).value<CpuState>(), CpuState::Running);
+}
+
+void TestWorker::warnsIfCpuIsLeftHeld()
+{
+    PollingWorker worker;
+    QSignalSpy left(&worker, &PollingWorker::cpuLeftHeld);
+    worker.start(factory());
+    worker.pauseCpu();
+    m_probe->setLinkBroken(true);
+    worker.stop();
+    QCOMPARE(left.size(), 1);
+    worker.start(factory());
+    worker.stop();
+    QCOMPARE(left.size(), 1);
+}
+
+void TestWorker::reportsResetOfTarget()
+{
+    PollingWorker worker;
+    QSignalSpy resets(&worker, &PollingWorker::cpuWasReset);
+    worker.setInterval(5);
+    worker.start([this] {
+        auto probe = std::make_unique<MockProbe>();
+        m_probe = probe.get();
+        probe->resetTarget(); // before connecting: of no interest
+        return probe;
+    });
+    QTest::qWait(300);
+    QCOMPARE(resets.size(), 0);
+    m_probe->resetTarget();
+    QTRY_COMPARE(resets.size(), 1);
 }
 
 void TestWorker::pauseStopsSnapshots()

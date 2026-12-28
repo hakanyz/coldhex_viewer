@@ -66,6 +66,11 @@ private:
     void connectProbe();
     void showState(PollingWorker::State state);
     void showLinkLoss(ProbeStatus reason);
+    // Pauses or stops the processor. Asks the first time after connecting, if the
+    // user wants that.
+    void holdCpu(CpuState wanted);
+    void showCpuState(CpuState state);
+    void showCpuError(CpuState wanted, ProbeStatus status);
     void showSamples(const std::vector<Sample> &samples);
     void togglePlots();
     void updateReads();
@@ -116,6 +121,8 @@ private:
     QThread m_workerThread;
     PollingWorker *m_worker = nullptr; // lives in m_workerThread
     PollingWorker::State m_state = PollingWorker::State::Disconnected;
+    CpuState m_cpuState = CpuState::Unknown;
+    bool m_holdingAllowed = false; // the user answered holdCpu()
     std::vector<ProbeInfo> m_probes; // first entries of m_probeBox; the mock probe is last
     int m_valueCount = 0;
     int m_sampleCount = 0; // since the last updateRate()
@@ -131,7 +138,11 @@ private:
     QAction *m_disconnectAction = nullptr;
     QAction *m_openAction = nullptr;
     QAction *m_reloadAction = nullptr;
+    QAction *m_startAction = nullptr;
     QAction *m_pauseAction = nullptr;
+    QAction *m_stopAction = nullptr;
+    QAction *m_warnAction = nullptr; // whether holdCpu() asks
+    QAction *m_pauseReadingAction = nullptr;
     QAction *m_addAction = nullptr;
     QAction *m_removeAction = nullptr;
     QAction *m_plotAction = nullptr;
@@ -155,6 +166,7 @@ private:
     QByteArray m_plotWindowGeometry;
     ConsoleDock *m_console = nullptr;
     QLabel *m_stateLabel = nullptr;
+    QLabel *m_cpuLabel = nullptr;
     QLabel *m_rateLabel = nullptr;
 };
 
