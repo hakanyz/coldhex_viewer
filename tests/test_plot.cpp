@@ -65,6 +65,8 @@ private slots:
     void viewKeepsMeasuringLines();
     void viewDragsMeasuringLines();
     void viewMeasuresLevels();
+    void viewAddsLevelsForNewGraphs();
+    void viewKeepsLatestSamplesVisible();
     void viewShowsOneGraph();
     void modelShowsMeasuredValues();
     void modelCalculatesResult();
@@ -875,57 +877,125 @@ void TestPlot::viewMeasuresLevels()
     view.show();
     QVERIFY(QTest::qWaitForWindowExposed(&view));
     view.setMeasuringLevels(true); // not without the lines A and B
-    QVERIFY(!view.levels());
+    QVERIFY(!view.isMeasuringLevels());
     view.setMeasuring(true);
     view.setMeasuringLevels(true);
-    QCOMPARE((*view.levels())[0], 10.0);
-    QCOMPARE((*view.levels())[1], 0.0);
+    // Each graph has its own, also one with a constant value.
+    const auto level = [&](int id, int line) { return view.levels(id)->at(line); };
+    QCOMPARE(level(1, 0), 10.0);
+    QCOMPARE(level(1, 1), 0.0);
+    QCOMPARE(level(2, 0), 600.0);
+    QCOMPARE(level(2, 1), 500.0);
+    QVERIFY(level(3, 0) > level(3, 1));
 
-    // The graph is from y = 22 to y = 143.
+    // The first graph is from y = 22 to y = 143, the second one 150 pixels below.
     view.setFixedRange(1, ValueRange{0, 10});
+    view.setFixedRange(2, ValueRange{500, 600});
     const auto drag = [&](QPoint from, QPoint to) {
         QTest::mousePress(&view, Qt::LeftButton, {}, from);
         moveMouse(view, to, Qt::LeftButton);
         QTest::mouseRelease(&view, Qt::LeftButton, {}, to);
     };
     drag({300, 22}, {300, 83});
-    QVERIFY(std::abs((*view.levels())[0] - 5) < 0.1);
-    QCOMPARE((*view.levels())[1], 0.0);
+    QVERIFY(std::abs(level(1, 0) - 5) < 0.1);
+    QCOMPARE(level(1, 1), 0.0);
+    QCOMPARE(level(2, 0), 600.0); // only in this graph
     QVERIFY(view.isFollowing());
-    drag({300, 143}, {300, 400}); // not past the border
-    QCOMPARE((*view.levels())[1], 0.0);
+    drag({300, 172}, {300, 233});
+    QVERIFY(std::abs(level(2, 0) - 550) < 1);
+    drag({300, 143}, {300, 400}); // not past the border into another graph
+    QCOMPARE(level(1, 1), 0.0);
+    QCOMPARE(level(2, 1), 500.0);
 
     // They keep their value; outside of the range, the letter brings one back.
-    view.setLevel(0, 5);
+    view.setLevel(1, 0, 5);
     view.setFixedRange(1, ValueRange{6, 10});
-    QCOMPARE((*view.levels())[0], 5.0);
+    QCOMPARE(level(1, 0), 5.0);
     view.grab();
     drag({66, 143 - 27}, {66, 60});
-    QVERIFY((*view.levels())[0] > 8);
-    QCOMPARE((*view.levels())[1], 0.0);
+    QVERIFY(level(1, 0) > 8);
+    // Or the value at the other end.
+    drag({560, 143 - 9}, {560, 100});
+    QVERIFY(level(1, 1) > 6);
 
-    // In another graph, also a constant value gets two different lines.
-    view.showLevelsIn(2);
-    QCOMPARE((*view.levels())[0], 600.0);
-    view.showLevelsIn(3);
-    QVERIFY((*view.levels())[0] > (*view.levels())[1]);
+    // Hidden in one graph only, and shown again as at first.
+    view.setLevelsHidden(2, true);
+    QVERIFY(!view.levels(2));
+    QVERIFY(view.levels(1));
+    view.grab();
+    view.setLevelsHidden(2, false);
+    QCOMPARE(level(2, 0), 600.0);
+
+    // All in one graph has lines of its own.
     view.setSeparate(false);
+    QCOMPARE(level(PlotView::CommonScale, 0), 600.0);
     view.grab();
     view.setSeparate(true);
+    QVERIFY(level(1, 0) > 8);
 
-    // They stay with the rest of their graph, and go with its last variable.
+    // Joined graphs have the lines of one, and separated ones both.
     view.joinGraphs(3, 2);
-    data.setSeries({{1, "a", Qt::red}, {2, "b", Qt::green}});
+    QCOMPARE(level(3, 0), level(2, 0));
+    data.setSeries({{1, "a", Qt::red}, {3, "c", Qt::green}});
     view.refresh();
-    QVERIFY(view.levels());
+    QCOMPARE(level(3, 0), 600.0);
     data.setSeries({{1, "a", Qt::red}});
     view.refresh();
-    QVERIFY(!view.levels());
-
-    view.setMeasuringLevels(true);
-    QVERIFY(view.levels());
+    QVERIFY(!view.levels(3));
+    QVERIFY(view.isMeasuringLevels());
     view.setMeasuring(false);
-    QVERIFY(!view.levels());
+    QVERIFY(!view.isMeasuringLevels());
+    QVERIFY(!view.levels(1));
+}
+
+void TestPlot::viewAddsLevelsForNewGraphs()
+{
+    PlotData data;
+    PlotView view(data);
+    view.resize(600, 300);
+    view.setMeasuring(true);
+    view.setMeasuringLevels(true); // before there is anything
+    QVERIFY(view.isMeasuringLevels());
+    data.setSeries({{1, "a", Qt::red}});
+    data.append(0, {{1, 5}});
+    view.refresh();
+    QVERIFY(!view.levels(1)); // the range of a single sample means nothing
+    for (int i = 1; i <= 200; ++i) {
+        data.append(i * 0.01, {{1, double(i % 50)}});
+        view.refresh();
+    }
+    QVERIFY(view.levels(1));
+    QCOMPARE(view.levels(1)->at(0), 49.0);
+}
+
+void TestPlot::viewKeepsLatestSamplesVisible()
+{
+    // A line at the right border, where the values of Y1 and Y2 are shown.
+    PlotData data;
+    data.setSeries({{1, "a", Qt::red}});
+    for (int i = 0; i <= 1000; ++i) {
+        data.append(i * 0.01, {{1, i % 100 < 50 ? 0.0 : 12345.0}});
+    }
+    PlotView view(data);
+    view.resize(600, 300);
+    const auto lastRed = [&] {
+        const QImage image = view.grab().toImage().copy(0, 30, 600, 230);
+        for (int x = image.width() - 1; x > 0; --x) {
+            if (countPixels(image.copy(x, 0, 1, image.height()), Qt::red) > 100) {
+                return x; // an edge of the signal
+            }
+        }
+        return 0;
+    };
+    view.setMeasuring(true);
+    const int before = lastRed();
+    QVERIFY(before > 500);
+    view.setMeasuringLevels(true);
+    const int after = lastRed();
+    QVERIFY(after > 400);
+    QVERIFY(after < before); // moved away from the values, not covered
+    view.setMeasuringLevels(false);
+    QCOMPARE(lastRed(), before);
 }
 
 void TestPlot::viewShowsOneGraph()
@@ -941,12 +1011,11 @@ void TestPlot::viewShowsOneGraph()
     view.setMeasuringLevels(true);
     QCOMPARE(view.visibleSeries().size(), 3u);
 
-    // The lines C and D come along.
     view.showOnlyGraph(2);
     QVERIFY(view.isShowingOneGraph());
     QCOMPARE(view.visibleSeries().size(), 1u);
     QCOMPARE(view.visibleSeries().front().id, 2);
-    QCOMPARE((*view.levels())[0], 600.0);
+    QCOMPARE(view.levels(2)->at(0), 600.0);
     // Without the texts, their edges can be reddish.
     const QRect lines(100, 40, 350, 320);
     QCOMPARE(countPixels(view.grab().toImage().copy(lines), Qt::red), 0);
@@ -1067,7 +1136,7 @@ void TestPlot::panelMeasures()
 
     levelsButton->click();
     QVERIFY(levelsButton->isChecked());
-    QCOMPARE(view->levels()->front(), 10'000.0);
+    QCOMPARE(view->levels(1)->front(), 10'000.0);
     levelsButton->click();
     QVERIFY(!levelsButton->isChecked());
 
