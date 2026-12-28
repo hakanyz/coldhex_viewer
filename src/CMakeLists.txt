@@ -53,6 +53,8 @@ add_library(coldhex_ui STATIC
     ui/ExpressionEdit.h
     ui/MainWindow.cpp
     ui/MainWindow.h
+    ui/MeasureModel.cpp
+    ui/MeasureModel.h
     ui/PlotData.cpp
     ui/PlotData.h
     ui/PlotPanel.cpp

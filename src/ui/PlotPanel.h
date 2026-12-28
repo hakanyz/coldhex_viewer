@@ -5,9 +5,13 @@
 
 #include <QGroupBox>
 #include <QJsonObject>
+#include <QTimer>
 
+class MeasureModel;
 class PlotView;
 class QComboBox;
+class QMenu;
+class QTableView;
 class QToolButton;
 
 // The graph with its controls.
@@ -37,16 +41,30 @@ signals:
 protected:
     // Closing the window puts the plot back in its place.
     void closeEvent(QCloseEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
 
 private:
     void exportCsv();
+    void setMeasuring(bool measuring);
+    void updateMeasurement();
+    void updateTableHeight();
+    void showOperationMenu();
+    // Which results are shown.
+    void fillColumnMenu();
 
     PlotData m_data;
     PlotView *m_view = nullptr;
     QComboBox *m_spanBox = nullptr;
     QComboBox *m_layoutBox = nullptr;
     QToolButton *m_liveButton = nullptr;
+    QToolButton *m_measureButton = nullptr;
     QToolButton *m_windowButton = nullptr;
+    QToolButton *m_allGraphsButton = nullptr;
+    QToolButton *m_levelsButton = nullptr;
+    QMenu *m_columnMenu = nullptr;
+    QTableView *m_measureTable = nullptr;
+    MeasureModel *m_measureModel = nullptr;
+    QTimer m_measureTimer;
 };
 
 #endif // COLDHEX_UI_PLOTPANEL_H
