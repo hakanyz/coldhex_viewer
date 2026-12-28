@@ -60,7 +60,7 @@ void PollingWorker::findProbes()
     emit probesFound(listProbes());
 }
 
-void PollingWorker::start(const ProbeFactory &createProbe)
+void PollingWorker::start(const ProbeFactory &createProbe, CpuState wanted)
 {
     stop();
     m_probe = createProbe();
@@ -82,7 +82,15 @@ void PollingWorker::start(const ProbeFactory &createProbe)
         emit targetFound(m_probe->idcode(), bytes[0] | (bytes[1] << 8) | (bytes[2] << 16)
                                                 | (quint32{bytes[3]} << 24));
     }
-    if (!readCpuState(false)) {
+    if (!readBreakpointCapacity() || !readCpuState(false)) {
+        return;
+    }
+    if (wanted == CpuState::Paused && m_cpuState == CpuState::Running) {
+        pauseCpu();
+    } else if (wanted == CpuState::Stopped) {
+        stopCpu();
+    }
+    if (m_state != State::Connected) {
         return;
     }
     updateTimer();
@@ -166,7 +174,9 @@ void PollingWorker::poll()
             return;
         }
         setState(State::Connected);
-        if (!readCpuState(false)) {
+        // Nobody expects old breakpoints now.
+        if (!readBreakpointCapacity() || !readCpuState(false)
+            || handleLinkLoss(m_cpu->setBreakpoints({}).status)) {
             return;
         }
         updateTimer();
@@ -225,6 +235,16 @@ void PollingWorker::write(const ValueWrite &write, const QString &change)
     emit writeDone(change);
 }
 
+bool PollingWorker::readBreakpointCapacity()
+{
+    const CpuControl::Capacity capacity = m_cpu->breakpointCapacity();
+    if (handleLinkLoss(capacity.status)) {
+        return false;
+    }
+    emit breakpointCapacityFound(capacity.count);
+    return true;
+}
+
 bool PollingWorker::readCpuState(bool reportReset)
 {
     m_nextCpuRead = m_clock.elapsed() + CpuInterval;
@@ -280,12 +300,30 @@ void PollingWorker::stopCpu()
     }
 }
 
+void PollingWorker::setBreakpoints(const std::vector<quint32> &addresses)
+{
+    if (m_state != State::Connected) {
+        return;
+    }
+    const CpuControl::Result result = m_cpu->setBreakpoints(addresses);
+    if (!result.done) {
+        emit breakpointsFailed(result.status);
+    }
+    if (!handleLinkLoss(result.status)) {
+        readCpuState(true);
+    }
+}
+
 void PollingWorker::finishCpuAction(CpuState wanted, CpuControl::Result result)
 {
     if (!result.done) {
         emit cpuFailed(wanted, result.status);
     }
     if (!handleLinkLoss(result.status)) {
+        if (wanted == CpuState::Running && result.done) {
+            // Also if it is at a breakpoint again already, which is a new place.
+            setCpuState(CpuState::Running);
+        }
         readCpuState(false);
     }
 }

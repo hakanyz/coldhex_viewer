@@ -3,6 +3,7 @@
 #include "ui/Theme.h"
 
 #include <QPaintEvent>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QRegularExpression>
 #include <QScrollBar>
@@ -23,7 +24,8 @@ constexpr QColor String(0xD0, 0x95, 0x80);
 constexpr QColor Comment(0x7F, 0x9F, 0x7F);
 constexpr QColor Preprocessor(0xB5, 0x8F, 0xC9);
 
-constexpr int LeftSpace = 20; // for breakpoints
+constexpr int LeftSpace = 22; // for breakpoints
+constexpr QColor PossibleBreakpoint(0x6B, 0x6E, 0x73);
 constexpr int ArrowWidth = 20; // with the space before the code
 constexpr int TabWidth = 4; // characters
 constexpr int MaxMatches = 5000; // more cannot be drawn fast
@@ -113,6 +115,8 @@ CodeView::CodeView(QWidget *parent)
     new Highlighter(document());
 
     m_margin->installEventFilter(this);
+    m_margin->setObjectName(QStringLiteral("codeMargin"));
+    m_margin->setMouseTracking(true);
     connect(this, &QPlainTextEdit::blockCountChanged, this, &CodeView::updateMargin);
     connect(this, &QPlainTextEdit::updateRequest, this, [this](const QRect &rect, int dy) {
         if (dy != 0) {
@@ -221,6 +225,20 @@ void CodeView::showMatch(int match)
     updateMarks();
 }
 
+void CodeView::setBreakpoints(const QSet<int> &possible, const QMap<int, bool> &set)
+{
+    m_possibleLines = possible;
+    m_breakpoints = set;
+    m_margin->update();
+}
+
+int CodeView::lineAt(int y) const
+{
+    const QTextBlock block = cursorForPosition(QPoint(0, y)).block();
+    const QRectF row = blockBoundingGeometry(block).translated(contentOffset());
+    return y <= row.bottom() ? block.blockNumber() + 1 : 0;
+}
+
 int CodeView::marginWidth() const
 {
     const int digits = std::max(3, static_cast<int>(QString::number(blockCount()).size()));
@@ -246,6 +264,20 @@ bool CodeView::eventFilter(QObject *object, QEvent *event)
         paintMargin(static_cast<QPaintEvent *>(event));
         return true;
     }
+    if (object == m_margin
+        && (event->type() == QEvent::MouseMove || event->type() == QEvent::MouseButtonPress)) {
+        const auto *mouse = static_cast<QMouseEvent *>(event);
+        const int line = lineAt(mouse->position().toPoint().y());
+        const bool isPossible = m_possibleLines.contains(line) || m_breakpoints.contains(line);
+        if (event->type() == QEvent::MouseMove) {
+            m_margin->setCursor(isPossible ? Qt::PointingHandCursor : Qt::ArrowCursor);
+            m_margin->setToolTip(isPossible ? tr("Click to set or remove a breakpoint")
+                                            : tr("There is no code in this line"));
+        } else if (isPossible && mouse->button() == Qt::LeftButton) {
+            emit breakpointClicked(line);
+        }
+        return true;
+    }
     return QPlainTextEdit::eventFilter(object, event);
 }
 
@@ -264,6 +296,16 @@ void CodeView::paintMargin(QPaintEvent *event)
         const QRectF row(0, top, m_margin->width(), height);
         if (line == m_heldLine) {
             painter.fillRect(row, HeldLine);
+        }
+        const QPointF center(LeftSpace / 2.0, row.center().y());
+        if (const auto breakpoint = m_breakpoints.find(line); breakpoint != m_breakpoints.end()) {
+            painter.setPen(QPen(theme::Error, 1.5));
+            painter.setBrush(*breakpoint ? QBrush(theme::Error) : QBrush());
+            painter.drawEllipse(center, 4.5, 4.5);
+        } else if (m_possibleLines.contains(line)) {
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(PossibleBreakpoint);
+            painter.drawEllipse(center, 1.7, 1.7);
         }
         painter.setPen(MarginText);
         painter.drawText(row.adjusted(0, 0, -ArrowWidth, 0), Qt::AlignRight | Qt::AlignVCenter,

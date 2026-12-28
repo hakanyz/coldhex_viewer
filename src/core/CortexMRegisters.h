@@ -80,6 +80,29 @@ constexpr std::uint32_t compAddress(std::uint32_t index)
 {
     return Comp0Address + index * 4;
 }
+
+// How many breakpoints there are, from FP_CTRL.
+constexpr std::uint32_t breakpointCount(std::uint32_t ctrl)
+{
+    return ((ctrl >> 8) & 0x70) | ((ctrl >> 4) & 0xF);
+}
+
+// Cortex-M0, M3 and M4 have the first version, which only reaches the Flash.
+constexpr bool isSecondVersion(std::uint32_t ctrl)
+{
+    return (ctrl >> 28) != 0;
+}
+inline constexpr std::uint32_t FirstVersionEnd = 0x20000000;
+
+// The value of FP_COMPn for a breakpoint at this instruction.
+constexpr std::uint32_t compValue(std::uint32_t address, bool secondVersion)
+{
+    if (secondVersion) {
+        return (address & ~1u) | CompEnable;
+    }
+    // The upper two bits tell which half of the word.
+    return (address & 0x1FFFFFFC) | (address & 2 ? 0x80000000 : 0x40000000) | CompEnable;
+}
 } // namespace fpb
 
 } // namespace cortexm

@@ -11,6 +11,9 @@
 #include <QMainWindow>
 #include <QThread>
 
+#include <functional>
+
+class BreakpointModel;
 class PlotPanel;
 class QComboBox;
 class QLabel;
@@ -66,12 +69,20 @@ private:
     void showElfError(ElfError error, const QString &detail);
     void addSelectedVariables();
 
-    void connectProbe();
+    // As the user chose it in m_onConnectBox, with a warning if that holds the program.
+    void connectAsChosen();
+    void connectProbe(CpuState wanted = CpuState::Running);
     void showState(PollingWorker::State state);
     void showLinkLoss(ProbeStatus reason);
     // Pauses or stops the processor. Asks the first time after connecting, if the
     // user wants that.
     void holdCpu(CpuState wanted);
+    // Does it at once, or after the user agreed that the program can be held.
+    void askToHold(const QString &actionText, const std::function<void()> &action);
+    void toggleBreakpoint(const QString &path, int line);
+    void switchBreakpoint(const QString &path, int line, bool on);
+    void turnAllBreakpointsOn();
+    void sendBreakpoints();
     void showCpuState(CpuState state);
     // The next instruction of a processor that stands still.
     void showPlace(quint32 address);
@@ -102,6 +113,7 @@ private:
     void chooseChip(const QString &chip);
     void showRegisters();
     void showUnknownChip(const QString &chip);
+    void showProjectInfo();
     // The variables of the program, and the registers of the chip.
     std::shared_ptr<const ElfSymbols> watchSymbols() const;
     void warnAboutDamage(const QString &what);
@@ -127,6 +139,8 @@ private:
     PollingWorker *m_worker = nullptr; // lives in m_workerThread
     PollingWorker::State m_state = PollingWorker::State::Disconnected;
     CpuState m_cpuState = CpuState::Unknown;
+    std::optional<int> m_breakpointCapacity; // known shortly after connecting
+    std::vector<quint32> m_sentBreakpoints;
     bool m_holdingAllowed = false; // the user answered holdCpu()
     std::vector<ProbeInfo> m_probes; // first entries of m_probeBox; the mock probe is last
     int m_valueCount = 0;
@@ -140,6 +154,7 @@ private:
     SourceFileModel *m_fileModel = nullptr;
     QSortFilterProxyModel *m_fileFilter = nullptr;
     WatchTreeModel *m_watchModel = nullptr;
+    BreakpointModel *m_breakpointModel = nullptr;
 
     QAction *m_connectAction = nullptr;
     QAction *m_disconnectAction = nullptr;
@@ -154,12 +169,12 @@ private:
     QAction *m_removeAction = nullptr;
     QAction *m_plotAction = nullptr;
     QAction *m_sourceAction = nullptr; // shows m_sourcePanel
-    bool m_sourceClosed = false; // by the user, since connecting
 
     QLineEdit *m_elfPath = nullptr;
-    QLabel *m_elfInfo = nullptr;
+    QLabel *m_projectInfo = nullptr;
+    QString m_variableText; // both are in m_projectInfo
+    QString m_chipText;
     QLineEdit *m_chipEdit = nullptr;
-    QLabel *m_chipInfo = nullptr;
     QTabWidget *m_tabs = nullptr;
     QWidget *m_registerPage = nullptr;
     QTreeView *m_registerView = nullptr;
@@ -169,6 +184,7 @@ private:
     QToolButton *m_findButton = nullptr;
     QComboBox *m_speedBox = nullptr;
     QComboBox *m_rateBox = nullptr;
+    QComboBox *m_onConnectBox = nullptr;
     QTreeView *m_symbolView = nullptr;
     WatchView *m_watchView = nullptr;
     PlotPanel *m_plotPanel = nullptr;

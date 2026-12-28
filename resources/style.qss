@@ -71,5 +71,8 @@ QTabBar::tab { background: #202124; color: #9A9DA3; border: 1px solid #3C3F41; b
 QTabBar::close-button { image: url(:/icons/close.png); subcontrol-position: right; }
 QTabBar::close-button:hover { background: #45494E; border-radius: 2px; }
 #sourceNotice { background: #3A321C; }
+#breakpointList { background: #27282C; border: 1px solid #45494A; }
+#breakpoints { background: #27282C; border: none; }
+QTabWidget #breakpointButton { padding: 3px 8px; margin-bottom: 3px; }
 #sourceNotice QLabel { color: #FFD866; }
 QTabBar::tab:selected { background: #2B2D30; color: #E0E0E0; border-top: 2px solid #4FA3E0; }

@@ -41,6 +41,15 @@ private slots:
     void windowWithoutChips();
 
 private:
+    static QString projectInfo(const MainWindow &window)
+    {
+        for (const QLabel *label : window.findChildren<QLabel *>("dim")) {
+            if (label->text().contains("variables")) {
+                return label->text();
+            }
+        }
+        return {};
+    }
     static bool hasRegisterTab(const MainWindow &window)
     {
         const auto *tabs = window.findChild<QTabWidget *>();
@@ -437,6 +446,7 @@ void TestRegisters::windowRemembersChip()
         QVERIFY(!hasRegisterTab(window));
         pick(window, "sample");
         QTRY_VERIFY(hasRegisterTab(window));
+        QVERIFY(projectInfo(window).contains(" peripherals"));
         QCOMPARE(edit->text(), "SAMPLE");
 
         // A whole peripheral is not added, only its registers.
@@ -487,6 +497,7 @@ void TestRegisters::windowRemembersChip()
         QTRY_COMPARE(model->plottedSeries().size(), 2u);
         window.findChild<QLineEdit *>("chip")->clear();
         QTRY_VERIFY(!hasRegisterTab(window));
+        QVERIFY(!projectInfo(window).contains("peripherals"));
         QCOMPARE(model->rowCount(), 3);
         pick(window, "SAMPLE");
         QTRY_COMPARE(model->plottedSeries().size(), 2u);
