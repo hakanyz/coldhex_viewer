@@ -40,7 +40,7 @@ constexpr QColor Grid(0x2E, 0x30, 0x34);
 constexpr QColor Cursor(0x6B, 0x6E, 0x73);
 constexpr QColor MeasuringLine(0xF2, 0xF3, 0xF5);
 constexpr QColor MeasuredBox(0x3A, 0x3D, 0x42);
-constexpr QColor MeasuredTime(0xFF, 0xFF, 0xFF, 16);
+constexpr QColor MeasuredArea(0xFF, 0xFF, 0xFF, 16);
 
 constexpr int LineLabelWidth = 18;
 constexpr int LineLabelHeight = 18;
@@ -559,10 +559,10 @@ std::optional<std::size_t> PlotView::levelAt(QPoint position) const
     return c <= d ? 0 : 1;
 }
 
-void PlotView::setTimeDifferenceText(const QString &text)
+void PlotView::setTimeTexts(const TimeTexts &texts)
 {
-    if (text != m_timeDifferenceText) {
-        m_timeDifferenceText = text;
+    if (texts != m_timeTexts) {
+        m_timeTexts = texts;
         refresh();
     }
 }
@@ -577,8 +577,18 @@ void PlotView::convertLines()
     }
 }
 
+QString PlotView::lineLabelText(std::size_t line) const
+{
+    const QString letter = line == 0 ? tr("A") : tr("B");
+    const QString &time = m_timeTexts.times[line];
+    return time.isEmpty() ? letter : letter + QStringLiteral("  ") + time;
+}
+
 std::array<QRect, 2> PlotView::lineLabels() const
 {
+    const auto widthOf = [this](std::size_t line) {
+        return std::max(fontMetrics().horizontalAdvance(lineLabelText(line)) + 10, LineLabelWidth);
+    };
     const std::array<double, 2> times = lineTimes();
     const std::size_t left = times[0] <= times[1] ? 0 : 1;
     const std::size_t right = 1 - left;
@@ -589,13 +599,15 @@ std::array<QRect, 2> PlotView::lineLabels() const
         return static_cast<int>(std::clamp(x, double(low), double(std::max(low, high))));
     };
     const int border = area.right() + 1;
-    const int leftX = clamped(std::round(xOf(times[left])) - LineLabelWidth, area.left(),
-                              border - 2 * LineLabelWidth);
-    const int rightX = clamped(std::round(xOf(times[right])), leftX + LineLabelWidth,
-                               border - LineLabelWidth);
+    const int leftWidth = widthOf(left);
+    const int rightWidth = widthOf(right);
+    const int leftX = clamped(std::round(xOf(times[left])) - leftWidth, area.left(),
+                              border - leftWidth - rightWidth);
+    const int rightX = clamped(std::round(xOf(times[right])), leftX + leftWidth,
+                               border - rightWidth);
     std::array<QRect, 2> result;
-    result[left] = QRect(leftX, axis.top() + 2, LineLabelWidth, axis.height() - 4);
-    result[right] = QRect(rightX, axis.top() + 2, LineLabelWidth, axis.height() - 4);
+    result[left] = QRect(leftX, axis.top() + 2, leftWidth, axis.height() - 4);
+    result[right] = QRect(rightX, axis.top() + 2, rightWidth, axis.height() - 4);
     return result;
 }
 
@@ -885,7 +897,7 @@ void PlotView::drawMeasuredTime(QPainter &painter, const QRect &rect)
     }
     painter.fillRect(QRect(QPoint(std::min(x[0], x[1]), rect.top()),
                            QPoint(std::max(x[0], x[1]), rect.bottom())),
-                     MeasuredTime);
+                     MeasuredArea);
     for (std::size_t i = 0; i < x.size(); ++i) {
         painter.setPen(QPen(MeasuringLine, 1, i == 0 ? Qt::SolidLine : Qt::DashLine));
         painter.drawLine(x[i], rect.top(), x[i], rect.bottom());
@@ -982,11 +994,11 @@ void PlotView::drawTimeAxis(QPainter &painter, const QRect &rect)
         const QRect area = plotArea();
         for (std::size_t i = 0; i < labels.size(); ++i) {
             const double x = xOf(times[i]);
-            drawLabel(painter, labels[i], i == 0 ? tr("A") : tr("B"),
+            drawLabel(painter, labels[i], lineLabelText(i),
                       x >= area.left() - 0.5 && x <= area.right() + 0.5);
         }
         if (!difference.isEmpty()) {
-            drawBox(painter, difference, m_timeDifferenceText);
+            drawBox(painter, difference, m_timeTexts.difference);
         }
     }
     if (m_cursorX) {
@@ -999,13 +1011,13 @@ void PlotView::drawTimeAxis(QPainter &painter, const QRect &rect)
 QRect PlotView::timeDifferenceBox(const QFontMetrics &metrics, const std::array<QRect, 2> &labels,
                                   const QRect &cursorBox) const
 {
-    if (m_timeDifferenceText.isEmpty()) {
+    if (m_timeTexts.difference.isEmpty()) {
         return {};
     }
     const QRect &left = labels[0].left() < labels[1].left() ? labels[0] : labels[1];
     const QRect &right = labels[0].left() < labels[1].left() ? labels[1] : labels[0];
     const QRect area = plotArea();
-    QRect box(0, left.top(), metrics.horizontalAdvance(m_timeDifferenceText) + 12, left.height());
+    QRect box(0, left.top(), metrics.horizontalAdvance(m_timeTexts.difference) + 12, left.height());
     constexpr int Space = 2;
     // In the middle between the lines; beside the mouse if that is there; outside
     // if the lines are too close.
@@ -1081,8 +1093,9 @@ void PlotView::mousePressEvent(QMouseEvent *event)
         m_drag = Drag::Line;
         m_dragLine = *line;
         // A line outside of the visible time comes to the mouse.
-        const double offset = m_dragStart.x() - xOf(lineTimes()[*line]);
-        m_dragOffset = std::abs(offset) <= LineLabelWidth ? offset : 0;
+        const double x = xOf(lineTimes()[*line]);
+        const bool isVisible = x >= plotArea().left() - 0.5 && x <= plotArea().right() + 0.5;
+        m_dragOffset = isVisible ? m_dragStart.x() - x : 0;
         return;
     }
     const bool onAxis = m_dragStart.x() < plotArea().left();

@@ -13,10 +13,12 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QElapsedTimer>
+#include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
 #include <QPushButton>
+#include <QRandomGenerator>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSignalSpy>
@@ -41,6 +43,10 @@ private slots:
     void dataHasALimit();
     void exportsCsv();
     void dataMeasuresBetweenTimes();
+    void dataMeasuresTiming_data();
+    void dataMeasuresTiming();
+    void dataMeasuresNoTimingOfNoise();
+    void dataMeasuresTimingWithGaps();
 
     void viewDrawsEveryLine();
     void viewShowsSpikesWithManySamples();
@@ -63,6 +69,7 @@ private slots:
     void modelShowsMeasuredValues();
     void modelCalculatesResult();
     void panelMeasures();
+    void panelKeepsMeasureColumns();
 
     void modelPlotsRowsThatAreNotVisible();
     void modelKeepsPlotsAfterRebuild();
@@ -201,6 +208,7 @@ void TestPlot::dataMeasuresBetweenTimes()
     QCOMPARE(result->low, 2.0);
     QCOMPARE(result->high, 5.0);
     QCOMPARE(result->average, 3.5);
+    QCOMPARE(result->rms, std::sqrt((4 + 9 + 16 + 25) / 4.0));
     QCOMPARE(data.statistics(1, 102.2, 102.4)->average, 2.0);
     QVERIFY(!data.statistics(1, 50, 60));
     QCOMPARE(data.statistics(2, 104, 106)->average, 7.0);
@@ -225,6 +233,113 @@ void TestPlot::dataMeasuresBetweenTimes()
     QCOMPARE(PlotData::uncertainText(20.48, 0.79), "20.5");
     QCOMPARE(PlotData::uncertainText(300, 100), "300");
     QCOMPARE(PlotData::uncertainText(1, 0), "1.000000000");
+}
+
+void TestPlot::dataMeasuresTiming_data()
+{
+    // A signal of the phase from 0 to 1.
+    using Signal = double (*)(double);
+    QTest::addColumn<Signal>("signal");
+    QTest::addColumn<double>("frequency");
+    QTest::addColumn<double>("rate"); // of the samples
+    QTest::addColumn<double>("seconds");
+    QTest::addColumn<double>("duty"); // zero: no result expected
+    const Signal sine = [](double phase) { return std::sin(2 * M_PI * phase); };
+    const Signal offset = [](double phase) { return 1000 + 3 * std::sin(2 * M_PI * phase); };
+    const Signal pulse = [](double phase) { return phase < 0.1 ? 1.0 : 0.0; };
+    const Signal inverted = [](double phase) { return phase < 0.1 ? 0.0 : 1.0; };
+    const Signal sawtooth = [](double phase) { return phase * 360; };
+    // Small steps back at the middle are not a new period.
+    const Signal rough = [](double phase) {
+        return std::sin(2 * M_PI * phase) + 0.15 * std::sin(2 * M_PI * 15 * phase);
+    };
+    const Signal constant = [](double) { return 5.0; };
+    QTest::newRow("sine") << sine << 50.0 << 1230.0 << 1.0 << 0.5;
+    QTest::newRow("few samples") << sine << 50.0 << 230.0 << 2.0 << 0.5;
+    QTest::newRow("slow") << sine << 0.5 << 1000.0 << 10.0 << 0.5;
+    QTest::newRow("offset") << offset << 7.0 << 1000.0 << 3.0 << 0.5;
+    QTest::newRow("pulse") << pulse << 20.0 << 1230.0 << 2.0 << 0.1;
+    QTest::newRow("inverted") << inverted << 20.0 << 1230.0 << 2.0 << 0.9;
+    QTest::newRow("sawtooth") << sawtooth << 3.0 << 1000.0 << 4.0 << 0.5;
+    QTest::newRow("rough") << rough << 2.0 << 1000.0 << 4.0 << 0.5;
+    QTest::newRow("constant") << constant << 2.0 << 1000.0 << 4.0 << 0.0;
+    QTest::newRow("too fast") << sine << 400.0 << 1000.0 << 1.0 << 0.0;
+    QTest::newRow("less than a period") << sine << 0.5 << 1000.0 << 1.8 << 0.0;
+}
+
+void TestPlot::dataMeasuresTiming()
+{
+    using Signal = double (*)(double);
+    QFETCH(const Signal, signal);
+    QFETCH(const double, frequency);
+    QFETCH(const double, rate);
+    QFETCH(const double, seconds);
+    QFETCH(const double, duty);
+    PlotData data;
+    data.setSeries({{1, "a", Qt::red}});
+    for (int i = 0; i <= seconds * rate; ++i) {
+        const double time = i / rate;
+        const double phase = time * frequency + 0.3;
+        data.append(time, {{1, signal(phase - std::floor(phase))}});
+    }
+    const SignalTiming timing = data.timing(1, 0, seconds);
+    if (duty == 0) {
+        QVERIFY(!timing.period);
+        return;
+    }
+    QVERIFY(timing.period);
+    QVERIFY(timing.pulseWidth);
+    // As exact as promised.
+    QVERIFY2(std::abs(timing.period->seconds - 1 / frequency) <= timing.period->uncertainty,
+             qPrintable(QString::number(timing.period->seconds)));
+    QVERIFY(timing.period->uncertainty < 0.05 / frequency);
+    QVERIFY2(std::abs(timing.pulseWidth->seconds - duty / frequency) <= 1 / rate,
+             qPrintable(QString::number(timing.pulseWidth->seconds)));
+}
+
+void TestPlot::dataMeasuresNoTimingOfNoise()
+{
+    int wrong = 0;
+    for (quint32 seed = 0; seed < 200; ++seed) {
+        QRandomGenerator random(seed);
+        PlotData data;
+        data.setSeries({{1, "a", Qt::red}});
+        for (int i = 0; i < 1000; ++i) {
+            data.append(i * 0.001, {{1, random.generateDouble()}});
+        }
+        const SignalTiming timing = data.timing(1, 0, 1);
+        wrong += timing.period || timing.pulseWidth;
+    }
+    QCOMPARE(wrong, 0);
+}
+
+void TestPlot::dataMeasuresTimingWithGaps()
+{
+    PlotData data;
+    data.setSeries({{1, "a", Qt::red}});
+    const auto record = [&](double from, double to) {
+        for (int i = 0; i < (to - from) * 1000; ++i) {
+            const double time = from + i * 0.001;
+            data.append(time, {{1, std::sin(2 * M_PI * 20 * time)}});
+        }
+    };
+    record(0, 1.01);
+    data.breakLines();
+    record(7.03, 8);
+    const auto period = data.timing(1, 0, 8).period;
+    QVERIFY(period);
+    QVERIFY(std::abs(period->seconds - 0.05) < 0.0002);
+
+    // A single pulse has a width, but no period.
+    data.clear();
+    for (int i = 0; i < 1000; ++i) {
+        data.append(i * 0.001, {{1, i >= 300 && i < 320 ? 1.0 : 0.0}});
+    }
+    const SignalTiming single = data.timing(1, 0, 1);
+    QVERIFY(!single.period);
+    QVERIFY(single.pulseWidth);
+    QVERIFY(std::abs(single.pulseWidth->seconds - 0.02) < 0.0001);
+    QVERIFY(!data.timing(7, 0, 1).period);
 }
 
 void TestPlot::viewDrawsEveryLine()
@@ -733,6 +848,13 @@ void TestPlot::viewDragsMeasuringLines()
     QVERIFY(std::abs(view.lineTimes()[0] - (100 - 275 / 49.9)) < 0.01);
     QVERIFY(std::abs(view.lineTimes()[1] - (100 - 175 / 49.9)) < 0.01);
 
+    // The label is wider with a time. Taken at its far end, the line does not jump.
+    view.setTimeTexts({{"94.5000 s", "96.5000 s"}, "2 s"});
+    view.setLineTime(0, 95);
+    drag({xOf(95) - 50, 190}, {xOf(95) - 40, 190});
+    QVERIFY(std::abs(view.lineTimes()[0] - 95 - 10 / 49.9) < 0.01);
+    view.setTimeTexts({});
+
     // At the same time, each one can still be taken by its letter.
     view.setLineTime(0, 95);
     view.setLineTime(1, 95);
@@ -896,7 +1018,6 @@ void TestPlot::modelShowsMeasuredValues()
         return model.index(row, column).data().toString();
     };
     QCOMPARE(text(0, MeasureModel::Name), "a");
-    QCOMPARE(model.headerData(MeasureModel::ValueA, Qt::Horizontal).toString(), "A\n6 s");
     QCOMPARE(text(0, MeasureModel::ValueA), "3");
     QCOMPARE(text(0, MeasureModel::ValueB), "1");
     QCOMPARE(text(0, MeasureModel::Result), "-2");
@@ -933,19 +1054,16 @@ void TestPlot::panelMeasures()
     }
     button->click();
     QVERIFY(table->isVisible());
-    const auto header = [&](int section) {
-        return table->model()->headerData(section, Qt::Horizontal).toString();
-    };
     view->setLineTime(0, 55);
     view->setLineTime(1, 55.02);
-    QCOMPARE(header(MeasureModel::ValueA), "A\n5.000 s");
-    QCOMPARE(header(MeasureModel::ValueB), "B\n5.020 s");
+    QCOMPARE(view->timeTexts().times[0], "5.000 s");
+    QCOMPARE(view->timeTexts().times[1], "5.020 s");
     // 50 Hz is only known to a few Hz.
-    QCOMPARE(view->timeDifferenceText(), "Δt 20 ms ± 1 ms  ·  50 Hz");
+    QCOMPARE(view->timeTexts().difference, "Δt 20 ms ± 1 ms  ·  50 Hz");
     view->setLineTime(1, 57);
-    QCOMPARE(view->timeDifferenceText(), "Δt 2.000 s ± 0.001 s  ·  0.5000 Hz");
+    QCOMPARE(view->timeTexts().difference, "Δt 2.000 s ± 0.001 s  ·  0.5000 Hz");
     view->setLineTime(1, 55.0001);
-    QCOMPARE(view->timeDifferenceText(), "Δt 0 ms ± 1 ms");
+    QCOMPARE(view->timeTexts().difference, "Δt 0 ms ± 1 ms");
 
     levelsButton->click();
     QVERIFY(levelsButton->isChecked());
@@ -966,15 +1084,73 @@ void TestPlot::panelMeasures()
     QTRY_COMPARE(table->model()->rowCount(), 2);
     QTRY_VERIFY(!allButton->isVisible());
 
+    // In a low window, most of the space stays for the graphs.
+    panel.setSeries({{1, "a", Qt::red}, {2, "b", Qt::green}, {3, "c", Qt::red},
+                     {4, "d", Qt::red}, {5, "e", Qt::red}, {6, "f", Qt::red}});
+    panel.resize(1000, 800);
+    QTRY_COMPARE(table->model()->rowCount(), 6);
+    QTRY_VERIFY(table->height() > 5 * table->rowHeight(0));
+    panel.resize(1000, 290);
+    const int twoRows = table->horizontalHeader()->sizeHint().height() + 2 * table->rowHeight(0);
+    QTRY_VERIFY(table->height() <= std::max(panel.height() / 3, twoRows));
+    QVERIFY(table->height() >= twoRows);
+
     // Live: updated without touching the lines.
-    const QString before = header(MeasureModel::ValueA);
+    const QString before = view->timeTexts().times[0];
     panel.addSamples(61, {{1, 3}, {2, 5}});
-    QTRY_VERIFY(header(MeasureModel::ValueA) != before);
+    QTRY_VERIFY(view->timeTexts().times[0] != before);
 
     button->click();
     QVERIFY(!table->isVisible());
     QVERIFY(!levelsButton->isVisible());
     QVERIFY(!view->isMeasuring());
+}
+
+void TestPlot::panelKeepsMeasureColumns()
+{
+    PlotPanel panel;
+    auto *table = panel.findChild<QTableView *>("measuredValues");
+    auto *menu = panel.findChild<QMenu *>("measureColumns");
+    auto *model = panel.findChild<MeasureModel *>();
+    const QJsonObject before = panel.saveState();
+    QVERIFY(!table->isColumnHidden(MeasureModel::Frequency));
+    QVERIFY(table->isColumnHidden(MeasureModel::Duty));
+    for (QAction *action : menu->actions()) {
+        action->toggle();
+    }
+    QVERIFY(table->isColumnHidden(MeasureModel::Frequency));
+    QVERIFY(!table->isColumnHidden(MeasureModel::Duty));
+    QVERIFY(!table->isColumnHidden(MeasureModel::Name));
+    model->setOperation(MeasureModel::Operation::Slope);
+
+    PlotPanel other;
+    other.restoreState(panel.saveState(), {});
+    auto *otherTable = other.findChild<QTableView *>("measuredValues");
+    for (int column = 0; column < MeasureModel::ColumnCount; ++column) {
+        QCOMPARE(otherTable->isColumnHidden(column), table->isColumnHidden(column));
+    }
+    QCOMPARE(other.findChild<MeasureModel *>()->operation(), MeasureModel::Operation::Slope);
+    // From an older version, or damaged.
+    other.restoreState({{"measureOperation", 99}}, {});
+    QCOMPARE(other.saveState()["measureColumns"], before["measureColumns"]);
+    QCOMPARE(other.saveState()["measureOperation"], before["measureOperation"]);
+
+    // A sine of 50 Hz.
+    PlotData data;
+    data.setSeries({{1, "a", Qt::red}});
+    for (int i = 0; i <= 1000; ++i) {
+        data.append(i * 0.001, {{1, std::sin(2 * M_PI * 50 * i * 0.001)}});
+    }
+    model->measure(data, data.series(), 0, 1);
+    const auto text = [&](int column) { return model->index(0, column).data().toString(); };
+    QCOMPARE(text(MeasureModel::Frequency), "50.00 Hz");
+    QCOMPARE(text(MeasureModel::Period), "20.00 ms");
+    QCOMPARE(text(MeasureModel::PulseWidth), "10.0 ms");
+    QCOMPARE(text(MeasureModel::Duty), "50.0 %");
+    QVERIFY(text(MeasureModel::Rms).startsWith("0.70"));
+    model->measure(data, data.series(), 0, 0.01);
+    QCOMPARE(text(MeasureModel::Frequency), "–");
+    QCOMPARE(text(MeasureModel::Duty), "–");
 }
 
 void TestPlot::modelPlotsRowsThatAreNotVisible()

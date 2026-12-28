@@ -35,6 +35,8 @@ All pictures show real values from an STM32F407, read with a CMSIS-DAP probe.
 - Live graphs with shared or separate scales, line styles and markers
 - Samples plotted values up to 1000 times per second and faster, depending on
   the probe
+- Measures times and values with lines, as an oscilloscope does, and shows
+  frequency, pulse width, duty and RMS
 - Moves the graphs to a window of their own, for a second screen
 - Exports the samples to CSV
 
@@ -118,10 +120,20 @@ In a graph:
 | Double click | Back to the latest samples |
 | Ctrl + wheel, Ctrl + drag | Zoom and move the values |
 | Drag the value axis | Stretch the values; double click for automatic |
-| Right click | Fixed range, show variables together |
+| Right click | Fixed range, show variables together, show one graph alone |
 | Point at a name | Highlight its line |
 
 Click the line in the Plot column to change its color, style and marker.
+
+**Measure** shows two lines, A and B, and a table with the values at and between
+them. Drag a line or its letter. While the graph is live, the lines stay in
+their place on the screen; when it is stopped, they stay at their time. The arrow
+beside **Measure** chooses the columns, and a click on `B − A` another
+calculation. **Value lines** adds two horizontal lines, C and D, in one graph.
+
+Frequency, period, pulse width and duty are averages of the complete periods
+between A and B. They need at least four samples per period; `–` means that there
+is no reliable result.
 
 ## Registers
 

@@ -26,6 +26,56 @@ QString MeasureModel::operationName(Operation operation)
     return {};
 }
 
+QString MeasureModel::columnKey(int column)
+{
+    static const QStringList keys{
+        QStringLiteral("name"),   QStringLiteral("a"),         QStringLiteral("b"),
+        QStringLiteral("result"), QStringLiteral("min"),       QStringLiteral("max"),
+        QStringLiteral("pkpk"),   QStringLiteral("average"),   QStringLiteral("rms"),
+        QStringLiteral("frequency"), QStringLiteral("period"), QStringLiteral("pulse"),
+        QStringLiteral("duty")};
+    return keys.value(column);
+}
+
+QString MeasureModel::columnName(int column)
+{
+    switch (column) {
+    case Name:
+        return tr("Variable");
+    case ValueA:
+        return tr("At A");
+    case ValueB:
+        return tr("At B");
+    case Result:
+        return tr("A with B");
+    case Minimum:
+        return tr("Min");
+    case Maximum:
+        return tr("Max");
+    case PeakToPeak:
+        return tr("Pk-Pk");
+    case Average:
+        return tr("Average");
+    case Rms:
+        return tr("RMS");
+    case Frequency:
+        return tr("Frequency");
+    case Period:
+        return tr("Period");
+    case PulseWidth:
+        return tr("Pulse");
+    case Duty:
+        return tr("Duty");
+    default:
+        return {};
+    }
+}
+
+bool MeasureModel::isShownAtFirst(int column)
+{
+    return column <= Average || column == Frequency;
+}
+
 void MeasureModel::setOperation(Operation operation)
 {
     m_operation = operation;
@@ -39,16 +89,12 @@ void MeasureModel::measure(const PlotData &data, std::span<const PlotSeries> ser
                            double timeB)
 {
     m_duration = timeB - timeA;
-    const double interval
-        = data.sampleInterval(std::min(timeA, timeB), std::max(timeA, timeB)).value_or(0.001);
-    m_times = {tr("%1 s").arg(PlotData::uncertainText(timeA - data.origin(), interval)),
-               tr("%1 s").arg(PlotData::uncertainText(timeB - data.origin(), interval))};
-    emit headerDataChanged(Qt::Horizontal, ValueA, ValueB);
     std::vector<Row> rows;
     for (const PlotSeries &item : series) {
         rows.push_back({item, data.valueAt(item.id, timeA), data.valueAt(item.id, timeB),
                         data.statistics(item.id, std::min(timeA, timeB),
-                                        std::max(timeA, timeB))});
+                                        std::max(timeA, timeB)),
+                        data.timing(item.id, std::min(timeA, timeB), std::max(timeA, timeB))});
     }
     if (rows.size() != m_rows.size()) {
         beginResetModel();
@@ -115,9 +161,33 @@ std::optional<double> MeasureModel::value(const Row &row, int column) const
         return row.between ? std::optional(row.between->high - row.between->low) : std::nullopt;
     case Average:
         return row.between ? std::optional(row.between->average) : std::nullopt;
+    case Rms:
+        return row.between && std::isfinite(row.between->rms) ? std::optional(row.between->rms)
+                                                              : std::nullopt;
     default:
         return std::nullopt;
     }
+}
+
+QString MeasureModel::timingText(const SignalTiming &timing, int column)
+{
+    const auto &[period, pulse] = timing;
+    if (column == Frequency && period) {
+        const double frequency = 1 / period->seconds;
+        return tr("%1 Hz").arg(PlotData::uncertainText(
+            frequency, frequency * period->uncertainty / period->seconds));
+    }
+    if (column == Period && period) {
+        return PlotData::durationText(period->seconds, period->uncertainty);
+    }
+    if (column == PulseWidth && pulse) {
+        return PlotData::durationText(pulse->seconds, pulse->uncertainty);
+    }
+    if (column == Duty && period && pulse) {
+        return tr("%1 %").arg(PlotData::uncertainText(pulse->seconds / period->seconds * 100,
+                                                      pulse->uncertainty / period->seconds * 100));
+    }
+    return QStringLiteral("–");
 }
 
 QVariant MeasureModel::data(const QModelIndex &index, int role) const
@@ -136,6 +206,9 @@ QVariant MeasureModel::data(const QModelIndex &index, int role) const
         default:
             return {};
         }
+    }
+    if (role == Qt::DisplayRole && index.column() >= Frequency) {
+        return timingText(row.timing, index.column());
     }
     if (role == Qt::DisplayRole) {
         const auto number = value(row, index.column());
@@ -159,27 +232,19 @@ QVariant MeasureModel::headerData(int section, Qt::Orientation orientation, int 
     if (role == Qt::ToolTipRole && section == Result) {
         return tr("Click to choose another calculation");
     }
+    if (role == Qt::ToolTipRole && section >= Frequency) {
+        return tr("Average of all complete periods between A and B, from one rise\n"
+                  "through the middle to the next. Not shown for noise or with fewer\n"
+                  "than four samples per period. A signal that is much faster than the\n"
+                  "sampling can look like a slow one.");
+    }
     if (role != Qt::DisplayRole) {
         return {};
     }
     switch (section) {
-    case Name:
-        return tr("Variable");
-    case ValueA:
-        return tr("A") + QLatin1Char('\n') + m_times[0];
-    case ValueB:
-        return tr("B") + QLatin1Char('\n') + m_times[1];
     case Result:
         return operationName(m_operation) + QStringLiteral(" ▾");
-    case Minimum:
-        return tr("Min");
-    case Maximum:
-        return tr("Max");
-    case PeakToPeak:
-        return tr("Pk-Pk");
-    case Average:
-        return tr("Average");
     default:
-        return {};
+        return columnName(section);
     }
 }

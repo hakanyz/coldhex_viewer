@@ -78,9 +78,15 @@ public:
     // The times of A and B. Zero without the lines.
     std::array<double, 2> lineTimes() const;
     void setLineTime(std::size_t line, double time);
-    // Shown between A and B.
-    void setTimeDifferenceText(const QString &text);
-    QString timeDifferenceText() const { return m_timeDifferenceText; }
+    // Shown on the time axis: beside the letters A and B, and between them.
+    struct TimeTexts
+    {
+        std::array<QString, 2> times{};
+        QString difference{};
+        bool operator==(const TimeTexts &) const = default;
+    };
+    void setTimeTexts(const TimeTexts &texts);
+    const TimeTexts &timeTexts() const { return m_timeTexts; }
 
     // The horizontal lines, only while measuring. They start at the largest and
     // smallest visible value, in the graph with this variable or in the top one.
@@ -149,6 +155,7 @@ private:
     // Where the letters of A and B are: beside their line, or at the border if
     // the line is outside of the visible time.
     std::array<QRect, 2> lineLabels() const;
+    QString lineLabelText(std::size_t line) const;
     // Where the time between A and B is written; empty if there is no space.
     QRect timeDifferenceBox(const QFontMetrics &metrics, const std::array<QRect, 2> &labels,
                             const QRect &cursorBox) const;
@@ -187,7 +194,7 @@ private:
         std::array<double, 2> values{};
     };
     std::optional<Levels> m_levels;
-    QString m_timeDifferenceText;
+    TimeTexts m_timeTexts;
     std::optional<int> m_onlyGraph; // any variable of the graph
     std::optional<int> m_cursorX;
     std::optional<int> m_highlighted; // id of the variable
