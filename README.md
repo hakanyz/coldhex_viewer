@@ -59,9 +59,18 @@ All pictures show real values from an STM32F407, read with a CMSIS-DAP probe.
 ### Fast enough for short events
 
 One second of a running program: a 50 Hz sine, a pulse of only 2 ms, and the angle
-of a simulated encoder.
+of a simulated encoder. The lines A and B measure times, Y1 and Y2 measure values,
+and the table shows the results.
 
-![A 50 Hz sine and a 2 ms pulse in the graph](images/fast-plot.png)
+![A 50 Hz sine and a 2 ms pulse, measured with lines in the graph](images/fast-plot.png)
+
+### Source code beside the values
+
+A click beside a line number sets a breakpoint. Here the program has just stopped at
+one: its line is marked, the values stay as they were, and the graphs become flat. See
+[Source code and breakpoints](#source-code-and-breakpoints).
+
+![A program stopped at a breakpoint, with its source code, values and graphs](images/source.png)
 
 ### Graphs in their own window
 
