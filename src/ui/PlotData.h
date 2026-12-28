@@ -80,6 +80,8 @@ public:
 
     // All digits of an integer, but not the rounding of a float.
     static QString valueText(double value);
+    // Not more digits than the uncertainty allows.
+    static QString uncertainText(double value, double uncertainty);
 
     // One line per time, one column per variable. Uses a point as decimal
     // separator and a comma between columns.

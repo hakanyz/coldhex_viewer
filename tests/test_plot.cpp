@@ -20,6 +20,7 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSignalSpy>
+#include <QTableView>
 #include <QToolButton>
 #include <QWheelEvent>
 #include <QtTest>
@@ -57,7 +58,10 @@ private slots:
     void viewHighlightsNamedLine();
     void viewKeepsMeasuringLines();
     void viewDragsMeasuringLines();
+    void viewMeasuresLevels();
+    void viewShowsOneGraph();
     void modelShowsMeasuredValues();
+    void modelCalculatesResult();
     void panelMeasures();
 
     void modelPlotsRowsThatAreNotVisible();
@@ -217,6 +221,10 @@ void TestPlot::dataMeasuresBetweenTimes()
 
     QCOMPARE(PlotData::valueText(4294967295.0), "4294967295");
     QCOMPARE(PlotData::valueText(0.1f), "0.1");
+    QCOMPARE(PlotData::uncertainText(37.2529, 0.1), "37.3");
+    QCOMPARE(PlotData::uncertainText(20.48, 0.79), "20.5");
+    QCOMPARE(PlotData::uncertainText(300, 100), "300");
+    QCOMPARE(PlotData::uncertainText(1, 0), "1.000000000");
 }
 
 void TestPlot::viewDrawsEveryLine()
@@ -733,6 +741,147 @@ void TestPlot::viewDragsMeasuringLines()
     QVERIFY(view.lineTimes()[1] > 95.9);
 }
 
+void TestPlot::viewMeasuresLevels()
+{
+    PlotData data;
+    data.setSeries({{1, "a", Qt::red}, {2, "b", Qt::green}, {3, "c", Qt::green}});
+    for (int i = 0; i <= 100; ++i) {
+        data.append(i * 0.1, {{1, double(i % 11)}, {2, 500.0 + i}, {3, 7}});
+    }
+    PlotView view(data);
+    view.resize(600, 472); // graphs of 150 pixels
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    view.setMeasuringLevels(true); // not without the lines A and B
+    QVERIFY(!view.levels());
+    view.setMeasuring(true);
+    view.setMeasuringLevels(true);
+    QCOMPARE((*view.levels())[0], 10.0);
+    QCOMPARE((*view.levels())[1], 0.0);
+
+    // The graph is from y = 22 to y = 143.
+    view.setFixedRange(1, ValueRange{0, 10});
+    const auto drag = [&](QPoint from, QPoint to) {
+        QTest::mousePress(&view, Qt::LeftButton, {}, from);
+        moveMouse(view, to, Qt::LeftButton);
+        QTest::mouseRelease(&view, Qt::LeftButton, {}, to);
+    };
+    drag({300, 22}, {300, 83});
+    QVERIFY(std::abs((*view.levels())[0] - 5) < 0.1);
+    QCOMPARE((*view.levels())[1], 0.0);
+    QVERIFY(view.isFollowing());
+    drag({300, 143}, {300, 400}); // not past the border
+    QCOMPARE((*view.levels())[1], 0.0);
+
+    // They keep their value; outside of the range, the letter brings one back.
+    view.setLevel(0, 5);
+    view.setFixedRange(1, ValueRange{6, 10});
+    QCOMPARE((*view.levels())[0], 5.0);
+    view.grab();
+    drag({66, 143 - 27}, {66, 60});
+    QVERIFY((*view.levels())[0] > 8);
+    QCOMPARE((*view.levels())[1], 0.0);
+
+    // In another graph, also a constant value gets two different lines.
+    view.showLevelsIn(2);
+    QCOMPARE((*view.levels())[0], 600.0);
+    view.showLevelsIn(3);
+    QVERIFY((*view.levels())[0] > (*view.levels())[1]);
+    view.setSeparate(false);
+    view.grab();
+    view.setSeparate(true);
+
+    // They stay with the rest of their graph, and go with its last variable.
+    view.joinGraphs(3, 2);
+    data.setSeries({{1, "a", Qt::red}, {2, "b", Qt::green}});
+    view.refresh();
+    QVERIFY(view.levels());
+    data.setSeries({{1, "a", Qt::red}});
+    view.refresh();
+    QVERIFY(!view.levels());
+
+    view.setMeasuringLevels(true);
+    QVERIFY(view.levels());
+    view.setMeasuring(false);
+    QVERIFY(!view.levels());
+}
+
+void TestPlot::viewShowsOneGraph()
+{
+    PlotData data;
+    data.setSeries({{1, "a", Qt::red}, {2, "b", Qt::green}, {3, "c", Qt::green}});
+    for (int i = 0; i <= 100; ++i) {
+        data.append(i * 0.1, {{1, double(i % 11)}, {2, 500.0 + i}, {3, 7}});
+    }
+    PlotView view(data);
+    view.resize(600, 400);
+    view.setMeasuring(true);
+    view.setMeasuringLevels(true);
+    QCOMPARE(view.visibleSeries().size(), 3u);
+
+    // The lines C and D come along.
+    view.showOnlyGraph(2);
+    QVERIFY(view.isShowingOneGraph());
+    QCOMPARE(view.visibleSeries().size(), 1u);
+    QCOMPARE(view.visibleSeries().front().id, 2);
+    QCOMPARE((*view.levels())[0], 600.0);
+    // Without the texts, their edges can be reddish.
+    const QRect lines(100, 40, 350, 320);
+    QCOMPARE(countPixels(view.grab().toImage().copy(lines), Qt::red), 0);
+    view.showAllGraphs();
+    QVERIFY(countPixels(view.grab().toImage().copy(lines), Qt::red) > 0);
+    QCOMPARE(view.visibleSeries().size(), 3u);
+
+    // Nothing is hidden by surprise.
+    view.showOnlyGraph(2);
+    data.setSeries({{1, "a", Qt::red}, {2, "b", Qt::green}, {3, "c", Qt::green}, {4, "d", Qt::red}});
+    view.refresh();
+    QVERIFY(!view.isShowingOneGraph());
+    view.showOnlyGraph(2);
+    data.setSeries({{1, "a", Qt::red}, {3, "c", Qt::green}});
+    view.refresh();
+    QVERIFY(!view.isShowingOneGraph());
+    view.joinGraphs(3, 1);
+    view.showOnlyGraph(1);
+    QCOMPARE(view.visibleSeries().size(), 2u);
+    view.splitGraph(3);
+    QVERIFY(!view.isShowingOneGraph());
+    view.showOnlyGraph(1);
+    view.setSeparate(false);
+    QVERIFY(!view.isShowingOneGraph());
+    QCOMPARE(view.visibleSeries().size(), 2u);
+}
+
+void TestPlot::modelCalculatesResult()
+{
+    using Operation = MeasureModel::Operation;
+    PlotData data;
+    data.setSeries(twoSeries());
+    data.append(0, {{1, -4}, {2, 0}});
+    data.append(2, {{1, 1}, {2, 3}});
+    MeasureModel model;
+    model.measure(data, data.series(), 0, 2);
+    const auto text = [&](Operation operation, int row) {
+        model.setOperation(operation);
+        return model.index(row, MeasureModel::Result).data().toString();
+    };
+    QCOMPARE(text(Operation::BMinusA, 0), "5");
+    QCOMPARE(text(Operation::AMinusB, 0), "-5");
+    QCOMPARE(text(Operation::BOverA, 0), "-0.25");
+    QCOMPARE(text(Operation::AOverB, 0), "-4");
+    QCOMPARE(text(Operation::Sum, 0), "-3");
+    QCOMPARE(text(Operation::Product, 0), "-4");
+    QCOMPARE(text(Operation::Percent, 0), "125");
+    QCOMPARE(text(Operation::Slope, 0), "2.5");
+    QCOMPARE(text(Operation::BOverA, 1), "–"); // A is zero
+    QCOMPARE(text(Operation::Percent, 1), "–");
+    model.measure(data, data.series(), 2, 2);
+    QCOMPARE(text(Operation::Slope, 0), "–");
+    for (int i = 0; i < MeasureModel::OperationCount; ++i) {
+        QVERIFY(!MeasureModel::operationName(static_cast<Operation>(i)).isEmpty());
+    }
+}
+
 void TestPlot::modelShowsMeasuredValues()
 {
     PlotData data;
@@ -741,22 +890,24 @@ void TestPlot::modelShowsMeasuredValues()
         data.append(i, {{1, i * 0.5}});
     }
     MeasureModel model;
-    model.measure(data, 6, 2);
+    model.measure(data, data.series(), 6, 2);
     QCOMPARE(model.rowCount(), 2);
     const auto text = [&](int row, int column) {
         return model.index(row, column).data().toString();
     };
     QCOMPARE(text(0, MeasureModel::Name), "a");
+    QCOMPARE(model.headerData(MeasureModel::ValueA, Qt::Horizontal).toString(), "A\n6 s");
     QCOMPARE(text(0, MeasureModel::ValueA), "3");
     QCOMPARE(text(0, MeasureModel::ValueB), "1");
-    QCOMPARE(text(0, MeasureModel::Difference), "-2");
+    QCOMPARE(text(0, MeasureModel::Result), "-2");
+    QCOMPARE(text(0, MeasureModel::PeakToPeak), "2");
     QCOMPARE(text(0, MeasureModel::Minimum), "1");
     QCOMPARE(text(0, MeasureModel::Maximum), "3");
     QCOMPARE(text(0, MeasureModel::Average), "2");
     QCOMPARE(text(1, MeasureModel::ValueA), "–"); // no samples
     QCOMPARE(text(1, MeasureModel::Average), "–");
     data.setSeries({});
-    model.measure(data, 6, 2);
+    model.measure(data, data.series(), 6, 2);
     QCOMPARE(model.rowCount(), 0);
 }
 
@@ -768,32 +919,61 @@ void TestPlot::panelMeasures()
     QVERIFY(QTest::qWaitForWindowExposed(&panel));
     auto *view = panel.findChild<PlotView *>("plot");
     auto *button = panel.findChild<QToolButton *>("measure");
-    auto *times = panel.findChild<QLabel *>("measuredTimes");
-    QVERIFY(!times->isVisible());
+    auto *table = panel.findChild<QTableView *>("measuredValues");
+    auto *levelsButton = panel.findChild<QToolButton *>("measureLevels");
+    auto *allButton = panel.findChild<QToolButton *>("allGraphs");
+    QVERIFY(!table->isVisible());
+    QVERIFY(!levelsButton->isVisible());
     button->click(); // without variables
     button->click();
 
-    panel.setSeries({{1, "a", Qt::red}});
+    panel.setSeries(twoSeries());
     for (int i = 0; i <= 10'000; ++i) {
-        panel.addSamples(50 + i * 0.001, {{1, double(i)}});
+        panel.addSamples(50 + i * 0.001, {{1, double(i)}, {2, 5}});
     }
     button->click();
-    QVERIFY(times->isVisible());
+    QVERIFY(table->isVisible());
+    const auto header = [&](int section) {
+        return table->model()->headerData(section, Qt::Horizontal).toString();
+    };
     view->setLineTime(0, 55);
     view->setLineTime(1, 55.02);
-    QVERIFY2(times->text().contains("A  5.0000 s"), qPrintable(times->text()));
-    QVERIFY2(times->text().contains("Δt  20.00 ms ± 1.00 ms"), qPrintable(times->text()));
-    QVERIFY2(times->text().contains("1/Δt  50 Hz"), qPrintable(times->text()));
+    QCOMPARE(header(MeasureModel::ValueA), "A\n5.000 s");
+    QCOMPARE(header(MeasureModel::ValueB), "B\n5.020 s");
+    // 50 Hz is only known to a few Hz.
+    QCOMPARE(view->timeDifferenceText(), "Δt 20 ms ± 1 ms  ·  50 Hz");
+    view->setLineTime(1, 57);
+    QCOMPARE(view->timeDifferenceText(), "Δt 2.000 s ± 0.001 s  ·  0.5000 Hz");
     view->setLineTime(1, 55.0001);
-    QVERIFY2(times->text().contains("1/Δt  –"), qPrintable(times->text()));
+    QCOMPARE(view->timeDifferenceText(), "Δt 0 ms ± 1 ms");
+
+    levelsButton->click();
+    QVERIFY(levelsButton->isChecked());
+    QCOMPARE(view->levels()->front(), 10'000.0);
+    levelsButton->click();
+    QVERIFY(!levelsButton->isChecked());
+
+    // In a narrow window the help is cut off, so that the buttons have space.
+    const int helpWidth = panel.findChild<QLabel *>("dim")->sizeHint().width();
+    QVERIFY(panel.minimumSizeHint().width() <= panel.sizeHint().width() - helpWidth + 1);
+
+    // One graph: only its variable is in the table.
+    QCOMPARE(table->model()->rowCount(), 2);
+    view->showOnlyGraph(2);
+    QTRY_COMPARE(table->model()->rowCount(), 1);
+    QTRY_VERIFY(allButton->isVisible());
+    allButton->click();
+    QTRY_COMPARE(table->model()->rowCount(), 2);
+    QTRY_VERIFY(!allButton->isVisible());
 
     // Live: updated without touching the lines.
-    const QString before = times->text();
-    panel.addSamples(61, {{1, 3}});
-    QTRY_VERIFY(times->text() != before);
+    const QString before = header(MeasureModel::ValueA);
+    panel.addSamples(61, {{1, 3}, {2, 5}});
+    QTRY_VERIFY(header(MeasureModel::ValueA) != before);
 
     button->click();
-    QVERIFY(!times->isVisible());
+    QVERIFY(!table->isVisible());
+    QVERIFY(!levelsButton->isVisible());
     QVERIFY(!view->isMeasuring());
 }
 

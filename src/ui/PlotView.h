@@ -16,7 +16,8 @@
 // automatic range. The context menu asks for a fixed range.
 //
 // Two lines, A and B, can be dragged to measure. They stay at their place on the
-// screen while the samples move, and at their time when the view is stopped.
+// screen while the samples move, and at their time when the view is stopped. The
+// horizontal lines C and D belong to one graph and stay at their value.
 //
 // With the mouse on the name of a line, the other lines of its graph are dimmed.
 class PlotView : public QWidget
@@ -49,6 +50,13 @@ public:
     const std::vector<Graph> &graphs() const { return m_graphs; }
     void setGraphs(std::vector<Graph> graphs);
 
+    // Hides the other separate graphs, until all are wanted again or a new
+    // variable is plotted. The graph is named by any of its variables.
+    void showOnlyGraph(int seriesId);
+    void showAllGraphs();
+    bool isShowingOneGraph() const { return m_separate && m_onlyGraph; }
+    std::vector<PlotSeries> visibleSeries() const;
+
     // Among the separate graphs: moves all variables of the first graph to the
     // second one, or gives a variable a graph of its own. The graphs are named
     // by any of their variables.
@@ -70,6 +78,19 @@ public:
     // The times of A and B. Zero without the lines.
     std::array<double, 2> lineTimes() const;
     void setLineTime(std::size_t line, double time);
+    // Shown between A and B.
+    void setTimeDifferenceText(const QString &text);
+    QString timeDifferenceText() const { return m_timeDifferenceText; }
+
+    // The horizontal lines, only while measuring. They start at the largest and
+    // smallest visible value, in the graph with this variable or in the top one.
+    void setMeasuringLevels(bool measuring);
+    void showLevelsIn(int seriesId);
+    // The values of C and D.
+    std::optional<std::array<double, 2>> levels() const;
+    void setLevel(std::size_t line, double value);
+    // As exact as the picture of their graph.
+    QString levelText(double value) const;
 
     std::optional<int> highlighted() const { return m_highlighted; }
 
@@ -105,13 +126,15 @@ private:
         QString text{};
         QRect rect{}; // sample and text
     };
-    enum class Drag { None, Time, MoveValues, StretchValues, Line };
+    enum class Drag { None, Time, MoveValues, StretchValues, Line, Level };
 
     // Drops removed variables and adds a graph for each new one.
     void updateGraphs();
     std::optional<std::size_t> graphOf(int seriesId) const;
     std::vector<Lane> lanes() const;
     std::optional<Lane> laneAt(double y) const;
+    // Smallest and largest value; nothing if there are no values.
+    std::optional<ValueRange> visibleValues(const Lane &lane) const;
     ValueRange visibleRange(const Lane &lane) const;
     void askForRange(int scaleId, ValueRange current);
     void updateMinimumHeight();
@@ -119,12 +142,16 @@ private:
     QRect timeAxis() const; // at the bottom of the visible part
     double timeAt(double x) const;
     double xOf(double time) const;
+    static double yOf(const QRect &rect, ValueRange range, double value);
     void setEnd(double time);
     // To be called before the view starts or stops following.
     void convertLines();
     // Where the letters of A and B are: beside their line, or at the border if
     // the line is outside of the visible time.
     std::array<QRect, 2> lineLabels() const;
+    // Where the time between A and B is written; empty if there is no space.
+    QRect timeDifferenceBox(const QFontMetrics &metrics, const std::array<QRect, 2> &labels,
+                            const QRect &cursorBox) const;
     std::optional<std::size_t> lineAt(QPoint position) const;
     std::vector<LegendItem> legendItems(const Lane &lane) const;
     void drawLane(QPainter &painter, const Lane &lane);
@@ -133,8 +160,15 @@ private:
     void drawMarkers(QPainter &painter, const PlotSeries &series, const QRect &rect,
                      ValueRange range);
     void drawLegend(QPainter &painter, const Lane &lane);
+    // The graph with the lines C and D.
+    std::optional<Lane> levelLane() const;
+    std::array<QRect, 2> levelLabels(const Lane &lane) const;
+    std::optional<std::size_t> levelAt(QPoint position) const;
+    void drawLevels(QPainter &painter, const Lane &lane);
+    // Beside a letter, or a place for the difference between two of them.
+    static void drawBox(QPainter &painter, const QRect &rect, const QString &text);
+    void drawLabel(QPainter &painter, const QRect &rect, const QString &text, bool isVisible);
     void drawMeasuredTime(QPainter &painter, const QRect &rect);
-    void drawLineLabels(QPainter &painter);
     void drawTimeAxis(QPainter &painter, const QRect &rect);
     QPolygonF outline(std::span<const PlotPoint> points, const QRect &rect, ValueRange range) const;
 
@@ -147,6 +181,14 @@ private:
     // Following: the time from the line to the right border. Otherwise the time
     // of the line.
     std::optional<std::array<double, 2>> m_lines;
+    struct Levels
+    {
+        int seriesId = 0; // any variable of the graph
+        std::array<double, 2> values{};
+    };
+    std::optional<Levels> m_levels;
+    QString m_timeDifferenceText;
+    std::optional<int> m_onlyGraph; // any variable of the graph
     std::optional<int> m_cursorX;
     std::optional<int> m_highlighted; // id of the variable
     Drag m_drag = Drag::None;

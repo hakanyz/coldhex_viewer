@@ -10,8 +10,10 @@
 #include <QHeaderView>
 #include <QJsonArray>
 #include <QLabel>
+#include <QMenu>
 #include <QSaveFile>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QTableView>
 #include <QToolButton>
 
@@ -22,11 +24,29 @@ namespace {
 // Numbers that change with every picture cannot be read.
 constexpr int MeasureInterval = 250; // milliseconds
 constexpr int MaxMeasureRows = 5; // more rows scroll
+constexpr int MaxNameWidth = 280;
 
-QString durationText(double seconds)
+// The time from A to B and its frequency.
+QString differenceText(double seconds, std::optional<double> interval)
 {
-    return std::abs(seconds) < 1 ? PlotPanel::tr("%1 ms").arg(seconds * 1000, 0, 'f', 2)
-                                 : PlotPanel::tr("%1 s").arg(seconds, 0, 'f', 4);
+    const double duration = std::abs(seconds);
+    const bool isShort = duration < 1;
+    const double factor = isShort ? 1000 : 1;
+    const QString unit = isShort ? PlotPanel::tr("ms") : PlotPanel::tr("s");
+    const double uncertainty = interval.value_or(0.00001) * factor;
+    QString text = PlotPanel::tr("Δt %1 %2")
+                       .arg(PlotData::uncertainText(seconds * factor, uncertainty), unit);
+    if (interval) {
+        text += PlotPanel::tr(" ± %1 %2")
+                    .arg(PlotData::uncertainText(uncertainty, uncertainty), unit);
+    }
+    // Shorter than the time between two samples, it means nothing.
+    if (interval && duration >= *interval) {
+        const double frequency = 1 / duration;
+        text += PlotPanel::tr("  ·  %1 Hz")
+                    .arg(PlotData::uncertainText(frequency, frequency * *interval / duration));
+    }
+    return text;
 }
 
 // The time axis stays at the bottom of the visible part, so scrolling and
@@ -64,8 +84,8 @@ PlotPanel::PlotPanel(QWidget *parent)
     , m_liveButton(new QToolButton)
     , m_measureButton(new QToolButton)
     , m_windowButton(new QToolButton)
-    , m_measurement(new QWidget)
-    , m_measuredTimes(new QLabel)
+    , m_allGraphsButton(new QToolButton)
+    , m_levelsButton(new QToolButton)
     , m_measureTable(new QTableView)
     , m_measureModel(new MeasureModel(this))
 {
@@ -95,29 +115,42 @@ PlotPanel::PlotPanel(QWidget *parent)
     m_measureButton->setToolTip(
         tr("Two lines, A and B, to measure times and values.\n"
            "Drag a line, or its letter on the time axis. A letter at the border\n"
-           "belongs to a line outside of the visible time."));
+           "belongs to a line outside of the visible time.\n"
+           "± is the average time between two samples: what happens between\n"
+           "them is not visible."));
     m_measureButton->setCheckable(true);
     connect(m_measureButton, &QToolButton::toggled, this, &PlotPanel::setMeasuring);
 
-    m_measuredTimes->setObjectName(QStringLiteral("measuredTimes"));
-    m_measuredTimes->setToolTip(tr("± is the average time between two samples: "
-                                   "what happens between them is not visible."));
+    m_levelsButton->setObjectName(QStringLiteral("measureLevels"));
+    m_levelsButton->setText(tr("Value lines"));
+    m_levelsButton->setToolTip(
+        tr("Two horizontal lines, C and D, to measure values in one graph.\n"
+           "They start at the largest and smallest visible value.\n"
+           "Right click on another graph to move them there."));
+    m_levelsButton->setCheckable(true);
+    m_levelsButton->hide();
+    connect(m_levelsButton, &QToolButton::clicked, m_view, &PlotView::setMeasuringLevels);
     m_measureTable->setObjectName(QStringLiteral("measuredValues"));
     m_measureTable->setModel(m_measureModel);
     m_measureTable->setSelectionMode(QAbstractItemView::NoSelection);
     m_measureTable->setFocusPolicy(Qt::NoFocus);
     m_measureTable->setShowGrid(false);
     m_measureTable->setFrameShape(QFrame::NoFrame);
-    m_measureTable->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_measureTable->verticalHeader()->hide();
     m_measureTable->verticalHeader()->setDefaultSectionSize(fontMetrics().height() + 6);
-    m_measureTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
-    m_measureTable->horizontalHeader()->setHighlightSections(false);
-    auto *measureLayout = new QVBoxLayout(m_measurement);
-    measureLayout->setContentsMargins(0, 0, 0, 0);
-    measureLayout->addWidget(m_measuredTimes);
-    measureLayout->addWidget(m_measureTable);
-    m_measurement->hide();
+    // Fixed widths, so that the columns do not jump with the live values.
+    QHeaderView *header = m_measureTable->horizontalHeader();
+    header->setHighlightSections(false);
+    header->setMinimumSectionSize(20);
+    header->setDefaultSectionSize(fontMetrics().horizontalAdvance(QStringLiteral("-0.000000e-000")) + 8);
+    header->resizeSection(MeasureModel::Result, header->defaultSectionSize() * 5 / 4);
+    header->setSectionsClickable(true);
+    connect(header, &QHeaderView::sectionClicked, this, [this](int section) {
+        if (section == MeasureModel::Result) {
+            showOperationMenu();
+        }
+    });
+    m_measureTable->hide();
     m_measureTimer.setSingleShot(true);
     m_measureTimer.setInterval(MeasureInterval);
     connect(&m_measureTimer, &QTimer::timeout, this, &PlotPanel::updateMeasurement);
@@ -127,6 +160,13 @@ PlotPanel::PlotPanel(QWidget *parent)
             m_measureTimer.start();
         }
     });
+
+    m_allGraphsButton->setObjectName(QStringLiteral("allGraphs"));
+    m_allGraphsButton->setText(tr("Show all graphs"));
+    m_allGraphsButton->hide();
+    connect(m_allGraphsButton, &QToolButton::clicked, m_view, &PlotView::showAllGraphs);
+    connect(m_view, &PlotView::refreshed, this,
+            [this] { m_allGraphsButton->setVisible(m_view->isShowingOneGraph()); });
 
     auto *clearButton = new QToolButton;
     clearButton->setText(tr("Clear"));
@@ -148,8 +188,10 @@ PlotPanel::PlotPanel(QWidget *parent)
     controls->addWidget(new QLabel(tr("Time span")));
     controls->addWidget(m_spanBox);
     controls->addWidget(m_layoutBox);
+    controls->addWidget(m_allGraphsButton);
     controls->addWidget(m_liveButton);
     controls->addWidget(m_measureButton);
+    controls->addWidget(m_levelsButton);
     auto *help = new QLabel(tr("Wheel: zoom, drag: move, double click: live. "
                                "With Ctrl: values"));
     help->setToolTip(tr("Value axis: drag to stretch, double click for the automatic range.\n"
@@ -158,6 +200,7 @@ PlotPanel::PlotPanel(QWidget *parent)
                         "Point at a name to find its line. Click the sample in the "
                         "Plot column to change the line."));
     help->setObjectName(QStringLiteral("dim"));
+    help->setMinimumWidth(1); // cut off in a narrow window, instead of making it wider
     controls->addWidget(help);
     controls->addStretch();
     controls->addWidget(m_windowButton);
@@ -173,7 +216,7 @@ PlotPanel::PlotPanel(QWidget *parent)
     auto *layout = new QVBoxLayout(this);
     layout->addLayout(controls);
     layout->addWidget(scroll, 1);
-    layout->addWidget(m_measurement);
+    layout->addWidget(m_measureTable);
 }
 
 void PlotPanel::setSeries(std::vector<PlotSeries> series)
@@ -199,7 +242,8 @@ void PlotPanel::setMeasuring(bool measuring)
 {
     m_view->setMeasuring(measuring);
     updateMeasurement();
-    m_measurement->setVisible(measuring);
+    m_levelsButton->setVisible(measuring);
+    m_measureTable->setVisible(measuring);
 }
 
 void PlotPanel::updateMeasurement()
@@ -208,24 +252,42 @@ void PlotPanel::updateMeasurement()
         return;
     }
     const auto [a, b] = m_view->lineTimes();
-    const double difference = b - a;
-    const double duration = std::abs(difference);
-    const auto interval = m_data.sampleInterval(std::min(a, b), std::max(a, b));
+    m_view->setTimeDifferenceText(
+        differenceText(b - a, m_data.sampleInterval(std::min(a, b), std::max(a, b))));
+    // The context menu can change them, too.
+    m_levelsButton->setChecked(m_view->levels().has_value());
 
-    QStringList parts{tr("A  %1 s").arg(a - m_data.origin(), 0, 'f', 4),
-                      tr("B  %1 s").arg(b - m_data.origin(), 0, 'f', 4)};
-    parts.append(interval ? tr("Δt  %1 ± %2").arg(durationText(difference), durationText(*interval))
-                          : tr("Δt  %1").arg(durationText(difference)));
-    // Shorter than the time between two samples, it means nothing.
-    parts.append(interval && duration >= *interval
-                     ? tr("1/Δt  %1 Hz").arg(1 / duration, 0, 'g', 4)
-                     : tr("1/Δt  –"));
-    m_measuredTimes->setText(parts.join(QStringLiteral("        ")));
-
-    m_measureModel->measure(m_data, a, b);
+    const std::vector<PlotSeries> series = m_view->visibleSeries();
+    m_measureModel->measure(m_data, series, a, b);
+    QHeaderView *header = m_measureTable->horizontalHeader();
+    int nameWidth = header->defaultSectionSize();
+    for (const PlotSeries &item : series) {
+        nameWidth = std::max(nameWidth, fontMetrics().horizontalAdvance(item.name)
+                                 + plotstyle::sampleSize(item.style).width() + 20);
+    }
+    header->resizeSection(MeasureModel::Name, std::min(nameWidth, MaxNameWidth));
     const int rows = std::min(m_measureModel->rowCount(), MaxMeasureRows);
-    m_measureTable->setFixedHeight(m_measureTable->horizontalHeader()->sizeHint().height()
-                                   + rows * m_measureTable->verticalHeader()->defaultSectionSize());
+    const bool scrolls = header->length() > m_measureTable->viewport()->width();
+    m_measureTable->setFixedHeight(
+        header->sizeHint().height() + rows * m_measureTable->verticalHeader()->defaultSectionSize()
+        + (scrolls ? m_measureTable->horizontalScrollBar()->sizeHint().height() : 0));
+}
+
+void PlotPanel::showOperationMenu()
+{
+    auto *menu = new QMenu(this);
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+    for (int i = 0; i < MeasureModel::OperationCount; ++i) {
+        const auto operation = static_cast<MeasureModel::Operation>(i);
+        QAction *action
+            = menu->addAction(MeasureModel::operationName(operation), this,
+                              [this, operation] { m_measureModel->setOperation(operation); });
+        action->setCheckable(true);
+        action->setChecked(operation == m_measureModel->operation());
+    }
+    const QHeaderView *header = m_measureTable->horizontalHeader();
+    menu->popup(header->viewport()->mapToGlobal(
+        QPoint(header->sectionViewportPosition(MeasureModel::Result), header->height())));
 }
 
 QJsonObject PlotPanel::saveState() const

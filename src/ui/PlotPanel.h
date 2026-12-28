@@ -10,7 +10,6 @@
 class MeasureModel;
 class PlotView;
 class QComboBox;
-class QLabel;
 class QTableView;
 class QToolButton;
 
@@ -46,6 +45,7 @@ private:
     void exportCsv();
     void setMeasuring(bool measuring);
     void updateMeasurement();
+    void showOperationMenu();
 
     PlotData m_data;
     PlotView *m_view = nullptr;
@@ -54,8 +54,8 @@ private:
     QToolButton *m_liveButton = nullptr;
     QToolButton *m_measureButton = nullptr;
     QToolButton *m_windowButton = nullptr;
-    QWidget *m_measurement = nullptr; // the results
-    QLabel *m_measuredTimes = nullptr;
+    QToolButton *m_allGraphsButton = nullptr;
+    QToolButton *m_levelsButton = nullptr;
     QTableView *m_measureTable = nullptr;
     MeasureModel *m_measureModel = nullptr;
     QTimer m_measureTimer;

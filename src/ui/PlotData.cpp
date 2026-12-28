@@ -174,6 +174,15 @@ QString PlotData::valueText(double value)
     return isInteger ? QString::number(value, 'f', 0) : QString::number(value, 'g', 7);
 }
 
+QString PlotData::uncertainText(double value, double uncertainty)
+{
+    // The small addition: 0.0999 counts as 0.1.
+    const int decimals = uncertainty > 0
+        ? static_cast<int>(std::clamp(-std::floor(std::log10(uncertainty) + 0.02), 0.0, 9.0))
+        : 9;
+    return QString::number(value, 'f', decimals);
+}
+
 QString PlotData::toCsv() const
 {
     const auto quoted = [](QString name) {
