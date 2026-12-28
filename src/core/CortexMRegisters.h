@@ -37,6 +37,16 @@ inline constexpr std::uint32_t SHalt = 1u << 17;
 inline constexpr std::uint32_t SResetSt = 1u << 25;
 } // namespace dhcsr
 
+// Debug Core Register Selector and Data Register: access to the registers of a
+// halted processor.
+namespace dcrsr {
+inline constexpr std::uint32_t Address = 0xE000EDF4;
+inline constexpr std::uint32_t DataAddress = 0xE000EDF8;
+
+// Where the program goes on.
+inline constexpr std::uint32_t ProgramCounter = 15;
+} // namespace dcrsr
+
 // Debug Exception and Monitor Control Register.
 namespace demcr {
 inline constexpr std::uint32_t Address = 0xE000EDFC;

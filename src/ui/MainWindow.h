@@ -21,6 +21,8 @@ class QTabWidget;
 class QToolButton;
 class QTreeView;
 class RegisterModel;
+class SourceFileModel;
+class SourcePanel;
 class SymbolListModel;
 class WatchTreeModel;
 class WatchView;
@@ -55,6 +57,7 @@ private:
     void createMenus();
     void createSettingsDock();
     void createConsoleDock();
+    void createFilePage();
     void createCentralArea();
     void startWorker();
 
@@ -70,6 +73,8 @@ private:
     // user wants that.
     void holdCpu(CpuState wanted);
     void showCpuState(CpuState state);
+    // The next instruction of a processor that stands still.
+    void showPlace(quint32 address);
     void showCpuError(CpuState wanted, ProbeStatus status);
     void showSamples(const std::vector<Sample> &samples);
     void togglePlots();
@@ -132,6 +137,8 @@ private:
     QSortFilterProxyModel *m_symbolFilter = nullptr;
     RegisterModel *m_registerModel = nullptr;
     QSortFilterProxyModel *m_registerFilter = nullptr;
+    SourceFileModel *m_fileModel = nullptr;
+    QSortFilterProxyModel *m_fileFilter = nullptr;
     WatchTreeModel *m_watchModel = nullptr;
 
     QAction *m_connectAction = nullptr;
@@ -146,6 +153,8 @@ private:
     QAction *m_addAction = nullptr;
     QAction *m_removeAction = nullptr;
     QAction *m_plotAction = nullptr;
+    QAction *m_sourceAction = nullptr; // shows m_sourcePanel
+    bool m_sourceClosed = false; // by the user, since connecting
 
     QLineEdit *m_elfPath = nullptr;
     QLabel *m_elfInfo = nullptr;
@@ -154,6 +163,8 @@ private:
     QTabWidget *m_tabs = nullptr;
     QWidget *m_registerPage = nullptr;
     QTreeView *m_registerView = nullptr;
+    QWidget *m_filePage = nullptr;
+    QTreeView *m_fileView = nullptr;
     QComboBox *m_probeBox = nullptr;
     QToolButton *m_findButton = nullptr;
     QComboBox *m_speedBox = nullptr;
@@ -161,7 +172,9 @@ private:
     QTreeView *m_symbolView = nullptr;
     WatchView *m_watchView = nullptr;
     PlotPanel *m_plotPanel = nullptr;
-    QSplitter *m_splitter = nullptr; // watch list and plot
+    SourcePanel *m_sourcePanel = nullptr;
+    QSplitter *m_sourceSplitter = nullptr; // source and watch list
+    QSplitter *m_splitter = nullptr; // these two and plot
     QByteArray m_splitterState;
     QByteArray m_plotWindowGeometry;
     ConsoleDock *m_console = nullptr;

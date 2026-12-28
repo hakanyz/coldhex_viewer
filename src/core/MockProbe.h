@@ -47,6 +47,10 @@ public:
     // LinkLost until the link is restored and connect() is called again.
     void setLinkBroken(bool broken);
 
+    // Where the program can be when it is halted, one after the other. It is not
+    // executed, so somebody has to tell.
+    void setPlaces(std::vector<std::uint32_t> addresses);
+
     // A reset that nobody asked for, as by a watchdog. The memory gets its
     // initial content.
     void resetTarget();
@@ -75,6 +79,10 @@ private:
     std::uint32_t m_dhcsr = 0;
     std::uint32_t m_demcr = 0;
     bool m_wasReset = false; // S_RESET_ST
+    std::uint32_t m_programCounter = 0;
+    std::uint32_t m_registerData = 0; // DCRDR
+    std::vector<std::uint32_t> m_places;
+    std::size_t m_nextPlace = 0;
     bool m_fpbEnabled = false;
     std::array<std::uint32_t, BreakpointCount> m_fpComp{};
     bool m_connected = false;

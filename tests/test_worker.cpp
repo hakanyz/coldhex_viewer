@@ -24,6 +24,7 @@ private slots:
     void noticesLinkLossWithoutReads();
     void pauseStopsSnapshots();
     void controlsCpu();
+    void tellsWhereCpuIsHeld();
     void startsCpuBeforeLeaving_data();
     void startsCpuBeforeLeaving();
     void showsHeldCpuAfterReconnect();
@@ -198,6 +199,26 @@ void TestWorker::controlsCpu()
                                           CpuState::Unknown}));
     QCOMPARE(failures.size(), 0);
     QCOMPARE(resets.size(), 0);
+}
+
+void TestWorker::tellsWhereCpuIsHeld()
+{
+    PollingWorker worker;
+    QSignalSpy places(&worker, &PollingWorker::cpuHeldAt);
+    worker.setInterval(5);
+    worker.start([this] {
+        auto probe = std::make_unique<MockProbe>();
+        m_probe = probe.get();
+        probe->setPlaces({0x08000100, 0x08000200});
+        return probe;
+    });
+    worker.pauseCpu();
+    worker.startCpu();
+    worker.pauseCpu();
+    QTest::qWait(500); // once per pause, not with every reading of the state
+    QCOMPARE(places.size(), 2);
+    QCOMPARE(places[0].at(0).toUInt(), 0x08000100u);
+    QCOMPARE(places[1].at(0).toUInt(), 0x08000200u);
 }
 
 namespace {

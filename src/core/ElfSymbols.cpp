@@ -22,15 +22,28 @@ bool isSameName(std::string_view a, std::string_view b)
 
 ElfSymbols::ElfSymbols(std::vector<TypeInfo> types, std::vector<Variable> variables,
                        std::vector<std::string> sourceFiles, std::vector<LineRow> rows,
-                       std::vector<MemoryRegion> regions)
+                       std::vector<MemoryRegion> regions, std::vector<Function> functions)
     : m_types(std::move(types))
     , m_variables(std::move(variables))
     , m_sourceFiles(std::move(sourceFiles))
     , m_rows(std::move(rows))
     , m_regions(std::move(regions))
+    , m_functions(std::move(functions))
 {
     std::stable_sort(m_variables.begin(), m_variables.end(),
                      [](const Variable &a, const Variable &b) { return a.node.name < b.node.name; });
+
+    const auto functionKey = [](const Function &function) {
+        return std::tie(function.location.file, function.location.line, function.name);
+    };
+    std::sort(m_functions.begin(), m_functions.end(),
+              [&](const Function &a, const Function &b) { return functionKey(a) < functionKey(b); });
+    // A function in a header is there once for each file that includes it.
+    m_functions.erase(std::unique(m_functions.begin(), m_functions.end(),
+                                  [&](const Function &a, const Function &b) {
+                                      return functionKey(a) == functionKey(b);
+                                  }),
+                      m_functions.end());
 
     // The end of one function can share its address with the start of the next.
     // The end goes first, so that a lookup finds the start.

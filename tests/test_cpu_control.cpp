@@ -70,6 +70,7 @@ private slots:
     void survivesLostAnswerOfReset();
     void cleansUpAfterInterruptedStop();
     void releasesAfterReconnect();
+    void tellsWhereItStands();
 
 private:
     std::uint32_t read(std::uint32_t address)
@@ -254,6 +255,23 @@ void TestCpuControl::releasesAfterReconnect()
     QVERIFY(m_cpu->release()); // connects for this
     QCOMPARE(m_probe->connect(), ProbeStatus::Ok);
     QVERIFY(!isHalted());
+}
+
+void TestCpuControl::tellsWhereItStands()
+{
+    m_probe->target.setPlaces({0x08000100, 0x08000200});
+    QVERIFY(!m_cpu->programCounter().value); // it runs
+    QVERIFY(m_cpu->pause().done);
+    QCOMPARE(m_cpu->programCounter().value, 0x08000100u);
+    QCOMPARE(m_cpu->programCounter().value, 0x08000100u);
+    QVERIFY(m_cpu->start().done);
+    QVERIFY(m_cpu->pause().done);
+    QCOMPARE(m_cpu->programCounter().value, 0x08000200u);
+    // The reset vector, here from empty memory.
+    QVERIFY(m_cpu->stop().done);
+    QCOMPARE(m_cpu->programCounter().value, 0u);
+    m_probe->target.setLinkBroken(true);
+    QVERIFY(IProbe::isConnectionError(m_cpu->programCounter().status));
 }
 
 QTEST_GUILESS_MAIN(TestCpuControl)

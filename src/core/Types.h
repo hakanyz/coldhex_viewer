@@ -86,6 +86,12 @@ struct SourceLocation
     bool operator==(const SourceLocation &) const = default;
 };
 
+struct Function
+{
+    std::string name{}; // with its namespace and class
+    SourceLocation location{};
+};
+
 struct LineMapping
 {
     SourceLocation location{};

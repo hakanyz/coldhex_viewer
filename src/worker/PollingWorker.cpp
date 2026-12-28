@@ -235,7 +235,19 @@ bool PollingWorker::readCpuState(bool reportReset)
     if (reading.wasReset && reportReset) {
         emit cpuWasReset();
     }
+    if (reading.state == m_cpuState) {
+        return true;
+    }
     setCpuState(reading.state);
+    if (reading.state == CpuState::Paused || reading.state == CpuState::Stopped) {
+        const CpuControl::Address place = m_cpu->programCounter();
+        if (handleLinkLoss(place.status)) {
+            return false;
+        }
+        if (place.value) {
+            emit cpuHeldAt(*place.value);
+        }
+    }
     return true;
 }
 

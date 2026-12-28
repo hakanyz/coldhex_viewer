@@ -44,6 +44,14 @@ public:
     };
     Reading read();
 
+    struct Address
+    {
+        ProbeStatus status = ProbeStatus::Ok;
+        std::optional<std::uint32_t> value{}; // empty if the processor runs
+    };
+    // The next instruction of a processor that stands still.
+    Address programCounter();
+
     // Whether the processor stands still because of pause() or stop().
     bool isHeld() const { return m_held; }
     // To be called before leaving the target. Lets the processor run if it is

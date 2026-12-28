@@ -52,6 +52,9 @@ private slots:
     void arrays();
     void pointers_data() { sampleFiles(); }
     void pointers();
+    void functions_data() { sampleFiles(); }
+    void functions();
+    void functionsOfClasses();
     void lineLookup_data() { sampleFiles(); }
     void lineLookup();
     void breakpointLookup_data() { sampleFiles(); }
@@ -271,6 +274,31 @@ void TestElfParser::pointers()
     QCOMPARE(type.name, "Sensor *");
     QCOMPARE(type.size, 4u);
     QCOMPARE(m_symbols->childCount(pointer->node), 0u);
+}
+
+void TestElfParser::functions()
+{
+    QFETCH(QString, file);
+    load(file);
+    QVERIFY(m_symbols);
+    const std::vector<Function> &functions = m_symbols->functions();
+    QCOMPARE(functions.size(), 2u);
+    QCOMPARE(functions[0].name, "update");
+    QCOMPARE(functions[0].location, (SourceLocation{0, 49}));
+    QCOMPARE(functions[1].name, "Reset_Handler");
+    QCOMPARE(functions[1].location, (SourceLocation{0, 58}));
+}
+
+void TestElfParser::functionsOfClasses()
+{
+    load("sample_cpp.elf");
+    QVERIFY(m_symbols);
+    std::vector<std::string> names;
+    for (const Function &function : m_symbols->functions()) {
+        names.push_back(function.name);
+    }
+    // Not discardedFunction().
+    QCOMPARE(names, (std::vector<std::string>{"app::Motor::start", "Reset_Handler"}));
 }
 
 void TestElfParser::lineLookup()

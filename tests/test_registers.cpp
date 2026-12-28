@@ -41,6 +41,16 @@ private slots:
     void windowWithoutChips();
 
 private:
+    static bool hasRegisterTab(const MainWindow &window)
+    {
+        const auto *tabs = window.findChild<QTabWidget *>();
+        for (int i = 0; i < tabs->count(); ++i) {
+            if (tabs->tabText(i) == QLatin1String("Registers")) {
+                return true;
+            }
+        }
+        return false;
+    }
     static QByteArray file(const char *name)
     {
         QFile input(QStringLiteral(COLDHEX_FIXTURE_DIR "/") + QLatin1String(name));
@@ -418,18 +428,19 @@ void TestRegisters::windowRemembersChip()
         QVERIFY(!edit->isEnabled());
         window.openElf(COLDHEX_FIXTURE_DIR "/sample.elf");
         QTRY_VERIFY(edit->isEnabled());
-        QCOMPARE(tabs->count(), 1);
+        QVERIFY(!hasRegisterTab(window));
 
         edit->completer()->setCompletionPrefix("12x");
         QCOMPARE(edit->completer()->completionCount(), 1);
         pick(window, "nothing");
         QTest::qWait(50);
-        QCOMPARE(tabs->count(), 1);
+        QVERIFY(!hasRegisterTab(window));
         pick(window, "sample");
-        QTRY_COMPARE(tabs->count(), 2);
+        QTRY_VERIFY(hasRegisterTab(window));
         QCOMPARE(edit->text(), "SAMPLE");
 
         // A whole peripheral is not added, only its registers.
+        QCOMPARE(tabs->tabText(1), "Registers");
         tabs->setCurrentIndex(1);
         auto *view = window.findChild<QTreeView *>("registers");
         window.findChild<QLineEdit *>("registerFilter")->setText("porta");
@@ -470,12 +481,12 @@ void TestRegisters::windowRemembersChip()
 
         // Another program has no chip; coming back brings it again.
         window.openElf(COLDHEX_FIXTURE_DIR "/sample_cpp.elf");
-        QTRY_COMPARE(window.findChild<QTabWidget *>()->count(), 1);
+        QTRY_VERIFY(!hasRegisterTab(window));
         QVERIFY(window.findChild<QLineEdit *>("chip")->text().isEmpty());
         window.openElf(COLDHEX_FIXTURE_DIR "/sample.elf");
         QTRY_COMPARE(model->plottedSeries().size(), 2u);
         window.findChild<QLineEdit *>("chip")->clear();
-        QTRY_COMPARE(window.findChild<QTabWidget *>()->count(), 1);
+        QTRY_VERIFY(!hasRegisterTab(window));
         QCOMPARE(model->rowCount(), 3);
         pick(window, "SAMPLE");
         QTRY_COMPARE(model->plottedSeries().size(), 2u);
@@ -510,7 +521,7 @@ void TestRegisters::windowWithoutChips()
     edit->setText("SAMPLE");
     emit edit->editingFinished();
     QTest::qWait(50);
-    QCOMPARE(window.findChild<QTabWidget *>()->count(), 1);
+    QVERIFY(!hasRegisterTab(window));
 }
 
 QTEST_MAIN(TestRegisters)

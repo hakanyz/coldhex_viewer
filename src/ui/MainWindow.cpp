@@ -6,6 +6,8 @@
 #include "ui/ChipListModel.h"
 #include "ui/PlotPanel.h"
 #include "ui/RegisterModel.h"
+#include "ui/SourceFileModel.h"
+#include "ui/SourcePanel.h"
 #include "ui/SymbolListModel.h"
 #include "ui/Theme.h"
 #include "ui/WatchTreeModel.h"
@@ -101,6 +103,18 @@ std::vector<MockProbe::MovingValue> movingValues(const ElfSymbols &symbols)
     return result;
 }
 
+// Where the mock probe can stand when it is paused.
+std::vector<std::uint32_t> codePlaces(const ElfSymbols &symbols)
+{
+    constexpr std::size_t Step = 7; // not always the next line
+    std::vector<std::uint32_t> result;
+    const std::vector<LineMapping> &places = symbols.breakpointPlaces();
+    for (std::size_t i = 0; i < places.size(); i += Step) {
+        result.push_back(places[i].address);
+    }
+    return result;
+}
+
 // Gives the action a key and shows it in the corner of its button.
 void addKey(QToolBar *bar, QAction *action, Qt::Key key)
 {
@@ -124,6 +138,8 @@ MainWindow::MainWindow(QWidget *parent)
     , m_symbolFilter(new QSortFilterProxyModel(this))
     , m_registerModel(new RegisterModel(this))
     , m_registerFilter(new QSortFilterProxyModel(this))
+    , m_fileModel(new SourceFileModel(this))
+    , m_fileFilter(new QSortFilterProxyModel(this))
     , m_watchModel(new WatchTreeModel(this))
 {
     setWindowTitle(QStringLiteral("ColdHex Viewer"));
@@ -137,6 +153,9 @@ MainWindow::MainWindow(QWidget *parent)
     // The name of a peripheral shows all of its registers.
     m_registerFilter->setRecursiveFilteringEnabled(true);
     m_registerFilter->setAutoAcceptChildRows(true);
+    m_fileFilter->setSourceModel(m_fileModel);
+    m_fileFilter->setFilterCaseSensitivity(Qt::CaseInsensitive);
+    m_fileFilter->setRecursiveFilteringEnabled(true);
 
     createActions();
     createSettingsDock();
@@ -175,6 +194,8 @@ void MainWindow::useSettings(const QString &folder)
     }
     m_splitterState = bytes("splitter");
     m_splitter->restoreState(m_splitterState);
+    m_sourceSplitter->restoreState(bytes("sourceSplitter"));
+    m_sourceAction->setChecked(settings[QLatin1String("source")].toBool());
     m_plotWindowGeometry = bytes("plotGeometry");
     m_plotPanel->setOwnWindow(settings[QLatin1String("plotWindow")].toBool());
 
@@ -225,6 +246,8 @@ void MainWindow::saveSettings()
         {QStringLiteral("consoleFolded"), m_console->isFolded()},
         {QStringLiteral("consoleHeight"), m_console->openHeight()},
         {QStringLiteral("splitter"), text(m_splitterState)},
+        {QStringLiteral("source"), m_sourceAction->isChecked()},
+        {QStringLiteral("sourceSplitter"), text(m_sourceSplitter->saveState())},
         {QStringLiteral("plotGeometry"), text(m_plotWindowGeometry)},
         {QStringLiteral("plotWindow"), m_plotPanel->isWindow()},
         {QStringLiteral("speed"), m_speedBox->currentData().toInt()},
@@ -252,6 +275,7 @@ void MainWindow::saveProgram()
         {QStringLiteral("rows"), m_watchModel->saveRows()},
         {QStringLiteral("expanded"), m_watchView->saveExpandedRows()},
         {QStringLiteral("plot"), m_plotPanel->saveState()},
+        {QStringLiteral("source"), m_sourcePanel->saveState()},
     };
     (void)m_store->save(SettingsStore::nameFor(m_program), content);
 }
@@ -290,6 +314,7 @@ void MainWindow::restoreRows()
         = m_watchModel->restoreRows(content[QLatin1String("rows")].toArray());
     m_watchView->restoreExpandedRows(content[QLatin1String("expanded")].toArray());
     m_plotPanel->restoreState(content[QLatin1String("plot")].toObject(), ids);
+    m_sourcePanel->restoreState(content[QLatin1String("source")].toObject());
 }
 
 void MainWindow::warnAboutDamage(const QString &what)
@@ -366,6 +391,14 @@ void MainWindow::createActions()
     m_plotAction->setToolTip(tr("Draw the selected variables over time"));
     m_plotAction->setEnabled(false);
 
+    m_sourceAction = new QAction(icon("source"), tr("Source"), this);
+    m_sourceAction->setToolTip(tr("Show the source code beside the watch list"));
+    m_sourceAction->setCheckable(true);
+    connect(m_sourceAction, &QAction::toggled, this,
+            [this](bool visible) { m_sourcePanel->setVisible(visible); });
+    connect(m_sourceAction, &QAction::triggered, this,
+            [this](bool visible) { m_sourceClosed = !visible; });
+
     QToolBar *bar = addToolBar(tr("Toolbar"));
     bar->setObjectName(QStringLiteral("toolbar")); // for saveState()
     bar->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
@@ -389,6 +422,8 @@ void MainWindow::createActions()
     bar->addActions({m_openAction, m_reloadAction});
     bar->addSeparator();
     bar->addActions({m_addAction, m_removeAction, m_plotAction});
+    bar->addSeparator();
+    bar->addAction(m_sourceAction);
 }
 
 void MainWindow::createMenus()
@@ -423,6 +458,7 @@ QMenu *MainWindow::createPopupMenu()
     QMenu *menu = QMainWindow::createPopupMenu();
     menu->removeAction(m_console->toggleViewAction());
     menu->addAction(m_console->openAction());
+    menu->addAction(m_sourceAction);
     return menu;
 }
 
@@ -557,10 +593,12 @@ void MainWindow::createSettingsDock()
 
     m_tabs = new QTabWidget;
     m_tabs->addTab(variablesPage, tr("Variables"));
+    createFilePage();
     connect(m_tabs, &QTabWidget::currentChanged, this, [this] {
         const QTreeView *view
             = m_tabs->currentWidget() == m_registerPage ? m_registerView : m_symbolView;
-        m_addAction->setEnabled(view->selectionModel()->hasSelection());
+        m_addAction->setEnabled(m_tabs->currentWidget() != m_filePage
+                                && view->selectionModel()->hasSelection());
     });
 
     auto *panel = new QWidget;
@@ -574,6 +612,42 @@ void MainWindow::createSettingsDock()
     dock->setWidget(panel);
     addDockWidget(Qt::LeftDockWidgetArea, dock);
     resizeDocks({dock}, {330}, Qt::Horizontal);
+}
+
+void MainWindow::createFilePage()
+{
+    auto *filter = new QLineEdit;
+    filter->setObjectName(QStringLiteral("fileFilter"));
+    filter->setPlaceholderText(tr("Find a file or function"));
+    filter->setClearButtonEnabled(true);
+    filter->addAction(icon("search"), QLineEdit::LeadingPosition);
+    m_fileView = new QTreeView;
+    m_fileView->setObjectName(QStringLiteral("files"));
+    m_fileView->setModel(m_fileFilter);
+    m_fileView->setUniformRowHeights(true);
+    m_fileView->setAlternatingRowColors(true);
+    connect(filter, &QLineEdit::textChanged, this, [this](const QString &text) {
+        m_fileFilter->setFilterFixedString(text);
+        if (text.isEmpty()) {
+            m_fileView->collapseAll();
+            m_fileView->expand(m_fileFilter->mapFromSource(m_fileModel->mainFolder()));
+        } else {
+            m_fileView->expandAll();
+        }
+    });
+    const auto open = [this](const QModelIndex &index) {
+        if (const QString path = SourceFileModel::pathOf(index); !path.isEmpty()) {
+            m_sourceClosed = false;
+            m_sourceAction->setChecked(true);
+            m_sourcePanel->openFile(path, SourceFileModel::lineOf(index));
+        }
+    };
+    connect(m_fileView, &QTreeView::clicked, this, open);
+    connect(m_fileView, &QTreeView::activated, this, open);
+    m_filePage = new QWidget;
+    auto *layout = new QVBoxLayout(m_filePage);
+    layout->addWidget(filter);
+    layout->addWidget(m_fileView);
 }
 
 void MainWindow::createConsoleDock()
@@ -644,7 +718,24 @@ void MainWindow::createCentralArea()
 
     m_splitter = new QSplitter(Qt::Vertical);
     m_splitter->setChildrenCollapsible(false);
-    m_splitter->addWidget(group);
+    m_sourcePanel = new SourcePanel;
+    m_sourcePanel->setObjectName(QStringLiteral("sourcePanel"));
+    m_sourcePanel->hide();
+    connect(m_sourcePanel, &SourcePanel::fileShown, this, [this](const QString &path) {
+        const QModelIndex index = m_fileFilter->mapFromSource(m_fileModel->indexOf(path));
+        // Not in a closed folder, which would open it.
+        if (index.isValid() && m_fileView->isExpanded(index.parent())) {
+            m_fileView->setCurrentIndex(index);
+        } else {
+            m_fileView->clearSelection();
+        }
+    });
+    m_sourceSplitter = new QSplitter(Qt::Horizontal);
+    m_sourceSplitter->setChildrenCollapsible(false);
+    m_sourceSplitter->addWidget(m_sourcePanel);
+    m_sourceSplitter->addWidget(group);
+    m_sourceSplitter->setSizes({550, 450});
+    m_splitter->addWidget(m_sourceSplitter);
     m_splitter->addWidget(m_plotPanel);
     m_splitter->setSizes({500, 400});
     auto *central = new QWidget;
@@ -669,6 +760,7 @@ void MainWindow::startWorker()
     connect(m_worker, &PollingWorker::stateChanged, this, &MainWindow::showState);
     connect(m_worker, &PollingWorker::linkLost, this, &MainWindow::showLinkLoss);
     connect(m_worker, &PollingWorker::cpuStateChanged, this, &MainWindow::showCpuState);
+    connect(m_worker, &PollingWorker::cpuHeldAt, this, &MainWindow::showPlace);
     connect(m_worker, &PollingWorker::cpuFailed, this, &MainWindow::showCpuError);
     connect(m_worker, &PollingWorker::cpuWasReset, this, [this] {
         log(LogLevel::Warning, tr("The target was reset, by a watchdog, its reset button or its "
@@ -726,8 +818,20 @@ void MainWindow::showSymbols(const std::shared_ptr<const ElfSymbols> &symbols, b
         saveProgram(); // the one before
         m_program.clear();
         m_watchModel->clear();
+        m_sourcePanel->setProgram(file.absoluteFilePath());
+    } else {
+        m_sourcePanel->clearHeldLine(); // the target has the old program
+        m_sourcePanel->reload();
     }
     m_symbols = symbols;
+    m_fileModel->setFiles(symbols->sourceFiles(), symbols->functions());
+    m_fileView->expand(m_fileFilter->mapFromSource(m_fileModel->mainFolder()));
+    const bool hasFiles = !symbols->sourceFiles().empty();
+    if (hasFiles && m_tabs->indexOf(m_filePage) < 0) {
+        m_tabs->addTab(m_filePage, tr("Files"));
+    } else if (!hasFiles) {
+        m_tabs->removeTab(m_tabs->indexOf(m_filePage));
+    }
     m_symbolModel->setSymbols(symbols);
     m_watchModel->setSymbols(watchSymbols());
     m_chipEdit->setEnabled(true);
@@ -871,7 +975,7 @@ void MainWindow::showRegisters()
     m_registerModel->setPeripherals(m_peripherals);
     const bool hasRegisters = !m_peripherals->empty();
     if (hasRegisters && m_tabs->indexOf(m_registerPage) < 0) {
-        m_tabs->addTab(m_registerPage, tr("Registers"));
+        m_tabs->insertTab(1, m_registerPage, tr("Registers"));
     } else if (!hasRegisters) {
         m_tabs->removeTab(m_tabs->indexOf(m_registerPage));
     }
@@ -1039,7 +1143,9 @@ ProbeFactory MainWindow::probeFactory() const
                                          last.address + last.size
                                              - peripheral.registers.front().address}});
         }
-        return std::make_unique<MockProbe>(regions, movingValues(*symbols));
+        auto probe = std::make_unique<MockProbe>(regions, movingValues(*symbols));
+        probe->setPlaces(codePlaces(*symbols));
+        return probe;
     };
 }
 
@@ -1145,11 +1251,42 @@ void MainWindow::showCpuState(CpuState state)
         break;
     }
     m_cpuLabel->setText(QStringLiteral("<b style=\"color:%1\">%2</b>").arg(color.name(), text));
+    if (state != CpuState::Paused) {
+        m_sourcePanel->clearHeldLine();
+    }
     m_startAction->setText(state == CpuState::Paused ? tr("Resume") : tr("Start"));
     m_startAction->setToolTip(state == CpuState::Paused
                                   ? tr("Go on where the program was paused")
                                   : tr("Run the program from its beginning"));
     updateControls();
+}
+
+void MainWindow::showPlace(quint32 address)
+{
+    // At the beginning there is only the startup code.
+    if (m_cpuState != CpuState::Paused) {
+        return;
+    }
+    // Line 0: the code has no debug information, as many libraries.
+    const SourceLocation location
+        = m_symbols ? m_symbols->locationOf(address).value_or(SourceLocation{}) : SourceLocation{};
+    const int line = static_cast<int>(location.line);
+    const QString path = line > 0
+        ? QString::fromStdString(m_symbols->sourceFiles().at(location.file))
+        : QString();
+    const QString place = line > 0 ? QStringLiteral("%1:%2")
+                                         .arg(path.mid(path.lastIndexOf(QLatin1Char('/')) + 1))
+                                         .arg(line)
+                                   : hexAddress(address);
+    m_cpuLabel->setText(QStringLiteral("<b style=\"color:%1\">%2</b>")
+                            .arg(theme::Warning.name(),
+                                 tr("Paused at %1").arg(place.toHtmlEscaped())));
+    if (line > 0) {
+        m_sourcePanel->showHeldLine(path, line);
+        if (!m_sourceClosed) {
+            m_sourceAction->setChecked(true);
+        }
+    }
 }
 
 void MainWindow::showCpuError(CpuState wanted, ProbeStatus status)
@@ -1178,6 +1315,7 @@ void MainWindow::showState(PollingWorker::State state)
     m_state = state;
     if (state == PollingWorker::State::Disconnected) {
         m_holdingAllowed = false; // the next target may be another one
+        m_sourceClosed = false;
     }
 
     QString text;

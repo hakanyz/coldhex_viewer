@@ -78,6 +78,26 @@ CpuControl::Result CpuControl::waitForStatus(std::uint32_t mask, std::uint32_t e
     }
 }
 
+CpuControl::Address CpuControl::programCounter()
+{
+    std::uint32_t value = 0;
+    if (const ProbeStatus status = readWord(dhcsr::Address, value);
+        status != ProbeStatus::Ok || !(value & dhcsr::SHalt)) {
+        return {.status = status};
+    }
+    if (const ProbeStatus status
+        = m_probe.writeMem32(dcrsr::Address, dcrsr::ProgramCounter);
+        status != ProbeStatus::Ok) {
+        return {.status = status};
+    }
+    constexpr std::uint32_t Ready = dhcsr::SHalt | dhcsr::SRegRdy;
+    if (const Result ready = waitForStatus(Ready, Ready); !ready.done) {
+        return {.status = ready.status};
+    }
+    const ProbeStatus status = readWord(dcrsr::DataAddress, value);
+    return status == ProbeStatus::Ok ? Address{.value = value} : Address{.status = status};
+}
+
 ProbeStatus CpuControl::restoreDebugEnable()
 {
     // Otherwise a BKPT instruction in the program would halt it later instead of

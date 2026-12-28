@@ -91,6 +91,8 @@ signals:
     void writeFailed(const QString &change, quint32 address, ProbeStatus status);
     // Read from the target, also when something else changed it.
     void cpuStateChanged(CpuState state);
+    // After the state changed to Paused or Stopped: the next instruction.
+    void cpuHeldAt(quint32 address);
     // The target did not reach this state. `status` is Ok if it did not react.
     void cpuFailed(CpuState wanted, ProbeStatus status);
     // The target was reset, but not by stopCpu().
