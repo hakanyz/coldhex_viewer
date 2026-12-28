@@ -206,7 +206,8 @@ Click the line in the Plot column to change its color, style and marker.
 them. Drag a line or its letter. While the graph is live, the lines stay in
 their place on the screen; when it is stopped, they stay at their time. The arrow
 beside **Measure** chooses the columns, and a click on `B − A` another
-calculation. **Value lines** adds two horizontal lines, C and D, in one graph.
+calculation. **Value lines** adds two horizontal lines to each graph, Y1 and Y2, and
+shows their values and the difference ΔY.
 
 Frequency, period, pulse width and duty are averages of the complete periods
 between A and B. They need at least four samples per period; `–` means that there

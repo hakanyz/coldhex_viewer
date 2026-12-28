@@ -88,15 +88,16 @@ public:
     void setTimeTexts(const TimeTexts &texts);
     const TimeTexts &timeTexts() const { return m_timeTexts; }
 
-    // The horizontal lines, only while measuring. They start at the largest and
-    // smallest visible value, in the graph with this variable or in the top one.
+    // The horizontal lines, only while measuring. Each graph has its own, because it
+    // has its own scale. They start at its largest and smallest visible value.
     void setMeasuringLevels(bool measuring);
-    void showLevelsIn(int seriesId);
-    // The values of C and D.
-    std::optional<std::array<double, 2>> levels() const;
-    void setLevel(std::size_t line, double value);
-    // As exact as the picture of their graph.
-    QString levelText(double value) const;
+    bool isMeasuringLevels() const { return m_measuresLevels; }
+    // The values of Y1 and Y2 in a graph, see setFixedRange() for `scaleId`. Nothing
+    // if they are not shown there.
+    std::optional<std::array<double, 2>> levels(int scaleId) const;
+    void setLevel(int scaleId, std::size_t line, double value);
+    // Shown again, they start as before.
+    void setLevelsHidden(int scaleId, bool hidden);
 
     std::optional<int> highlighted() const { return m_highlighted; }
 
@@ -139,6 +140,7 @@ private:
     std::optional<std::size_t> graphOf(int seriesId) const;
     std::vector<Lane> lanes() const;
     std::optional<Lane> laneAt(double y) const;
+    std::optional<Lane> laneOf(int scaleId) const;
     // Smallest and largest value; nothing if there are no values.
     std::optional<ValueRange> visibleValues(const Lane &lane) const;
     ValueRange visibleRange(const Lane &lane) const;
@@ -167,11 +169,36 @@ private:
     void drawMarkers(QPainter &painter, const PlotSeries &series, const QRect &rect,
                      ValueRange range);
     void drawLegend(QPainter &painter, const Lane &lane);
-    // The graph with the lines C and D.
-    std::optional<Lane> levelLane() const;
-    std::array<QRect, 2> levelLabels(const Lane &lane) const;
-    std::optional<std::size_t> levelAt(QPoint position) const;
-    void drawLevels(QPainter &painter, const Lane &lane);
+    // The lines Y1 and Y2 of one graph.
+    struct Levels
+    {
+        int scaleId = CommonScale; // or any variable of the graph
+        std::array<double, 2> values{};
+        bool isHidden = false;
+    };
+    struct LevelTexts
+    {
+        std::array<QString, 2> values{};
+        QString difference{};
+    };
+    struct LevelAt
+    {
+        int scaleId = CommonScale;
+        std::size_t line = 0;
+    };
+    const Levels *findLevels(int scaleId) const;
+    // Nothing if they are hidden, too.
+    const Levels *levelsOf(const Lane &lane) const;
+    Levels initialLevels(const Lane &lane) const;
+    // For graphs that have no lines yet. Not for one with only a few samples, whose
+    // range means nothing, unless `now`.
+    void addMissingLevels(bool now);
+    LevelTexts levelTexts(const Lane &lane, const Levels &levels) const;
+    // Makes room for the values at the right border.
+    void updateLevelSpace();
+    std::array<QRect, 2> levelLabels(const Lane &lane, const Levels &levels) const;
+    std::optional<LevelAt> levelAt(QPoint position) const;
+    void drawLevels(QPainter &painter, const Lane &lane, const Levels &levels);
     // Beside a letter, or a place for the difference between two of them.
     static void drawBox(QPainter &painter, const QRect &rect, const QString &text);
     void drawLabel(QPainter &painter, const QRect &rect, const QString &text, bool isVisible);
@@ -188,12 +215,9 @@ private:
     // Following: the time from the line to the right border. Otherwise the time
     // of the line.
     std::optional<std::array<double, 2>> m_lines;
-    struct Levels
-    {
-        int seriesId = 0; // any variable of the graph
-        std::array<double, 2> values{};
-    };
-    std::optional<Levels> m_levels;
+    bool m_measuresLevels = false;
+    std::vector<Levels> m_levels;
+    int m_levelSpace = 0; // pixels
     TimeTexts m_timeTexts;
     std::optional<int> m_onlyGraph; // any variable of the graph
     std::optional<int> m_cursorX;
@@ -204,6 +228,7 @@ private:
     Lane m_dragLane;
     ValueRange m_dragRange;
     std::size_t m_dragLine = 0;
+    int m_dragScale = CommonScale;
     double m_dragOffset = 0; // from the line to the mouse
     QTimer m_refreshTimer;
 };

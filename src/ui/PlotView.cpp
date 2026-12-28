@@ -43,6 +43,7 @@ constexpr QColor MeasuredBox(0x3A, 0x3D, 0x42);
 constexpr QColor MeasuredArea(0xFF, 0xFF, 0xFF, 16);
 
 constexpr int LineLabelWidth = 18;
+constexpr int LevelLabelWidth = 22;
 constexpr int LineLabelHeight = 18;
 constexpr int LineGrabDistance = 5; // pixels
 
@@ -95,6 +96,8 @@ PlotView::PlotView(const PlotData &data, QWidget *parent)
 void PlotView::refresh()
 {
     updateGraphs();
+    addMissingLevels(false);
+    updateLevelSpace();
     updateMinimumHeight();
     if (!m_refreshTimer.isActive()) {
         m_refreshTimer.start();
@@ -136,9 +139,6 @@ void PlotView::showOnlyGraph(int seriesId)
         return;
     }
     m_onlyGraph = seriesId;
-    if (m_levels && !levelLane()) {
-        showLevelsIn(seriesId); // their graph is hidden now
-    }
     refresh();
 }
 
@@ -195,6 +195,10 @@ void PlotView::joinGraphs(int seriesId, int targetSeriesId)
     const auto from = graphOf(seriesId);
     const auto to = graphOf(targetSeriesId);
     if (from && to && from != to) {
+        // The lines Y1 and Y2 of the target stay.
+        std::erase_if(m_levels, [&](const Levels &levels) {
+            return graphOf(levels.scaleId) == from;
+        });
         const std::vector<int> moved = std::move(m_graphs[*from].seriesIds);
         std::vector<int> &ids = m_graphs[*to].seriesIds;
         ids.insert(ids.end(), moved.begin(), moved.end());
@@ -244,13 +248,14 @@ void PlotView::updateGraphs()
     if (m_onlyGraph) {
         m_onlyGraph = remaining(*m_onlyGraph);
     }
-    if (m_levels) {
-        if (const auto id = remaining(m_levels->seriesId)) {
-            m_levels->seriesId = *id;
-        } else {
-            m_levels.reset();
+    std::erase_if(m_levels, [&](Levels &levels) {
+        if (levels.scaleId == CommonScale) {
+            return false;
         }
-    }
+        const auto id = remaining(levels.scaleId);
+        levels.scaleId = id.value_or(levels.scaleId);
+        return !id;
+    });
     // Built in the order of the variables; a graph is where its first one is.
     std::vector<Graph> graphs;
     std::vector<std::optional<std::size_t>> newIndex(m_graphs.size());
@@ -270,6 +275,17 @@ void PlotView::updateGraphs()
         graphs.push_back(std::move(graph));
     }
     m_graphs = std::move(graphs);
+
+    // Two graphs that were joined keep the lines of one.
+    for (std::size_t i = 0; i < m_levels.size(); ++i) {
+        const auto graph = graphOf(m_levels[i].scaleId);
+        const auto next = m_levels.begin() + static_cast<std::ptrdiff_t>(i) + 1;
+        m_levels.erase(std::remove_if(next, m_levels.end(),
+                                      [&](const Levels &other) {
+                                          return graph && graphOf(other.scaleId) == graph;
+                                      }),
+                       m_levels.end());
+    }
 }
 
 double PlotView::endTime() const
@@ -309,6 +325,17 @@ std::vector<PlotView::Lane> PlotView::lanes() const
         top += height;
     }
     return result;
+}
+
+std::optional<PlotView::Lane> PlotView::laneOf(int scaleId) const
+{
+    const auto graph = graphOf(scaleId);
+    for (const Lane &lane : lanes()) {
+        if (lane.scaleId == scaleId || (graph && graphOf(lane.scaleId) == graph)) {
+            return lane;
+        }
+    }
+    return std::nullopt;
 }
 
 std::optional<PlotView::Lane> PlotView::laneAt(double y) const
@@ -358,7 +385,7 @@ void PlotView::updateMinimumHeight()
 
 QRect PlotView::plotArea() const
 {
-    return rect().adjusted(LeftMargin, 0, -RightMargin, 0);
+    return rect().adjusted(LeftMargin, 0, -RightMargin - m_levelSpace, 0);
 }
 
 QRect PlotView::timeAxis() const
@@ -417,7 +444,8 @@ void PlotView::setMeasuring(bool measuring)
         setLineTime(1, endTime() - m_span * 0.25);
     } else {
         m_lines.reset();
-        m_levels.reset();
+        m_measuresLevels = false;
+        m_levels.clear();
     }
     refresh();
 }
@@ -442,25 +470,31 @@ void PlotView::setLineTime(std::size_t line, double time)
 
 void PlotView::setMeasuringLevels(bool measuring)
 {
-    if (!measuring) {
-        m_levels.reset();
-        emit linesMoved();
-        refresh();
-    } else if (const auto visible = visibleSeries(); !m_levels && !visible.empty()) {
-        showLevelsIn(visible.front().id);
-    } else {
-        emit linesMoved(); // without a graph, there are no lines
-    }
+    m_measuresLevels = measuring && m_lines;
+    m_levels.clear();
+    updateGraphs();
+    addMissingLevels(true);
+    emit linesMoved();
+    refresh();
 }
 
-void PlotView::showLevelsIn(int seriesId)
+const PlotView::Levels *PlotView::findLevels(int scaleId) const
 {
-    updateGraphs();
-    if (!m_lines || !graphOf(seriesId)) {
-        return;
-    }
-    m_levels = Levels{.seriesId = seriesId};
-    const Lane lane = *levelLane();
+    const auto graph = graphOf(scaleId);
+    const auto it = std::find_if(m_levels.begin(), m_levels.end(), [&](const Levels &levels) {
+        return levels.scaleId == scaleId || (graph && graphOf(levels.scaleId) == graph);
+    });
+    return it != m_levels.end() ? &*it : nullptr;
+}
+
+const PlotView::Levels *PlotView::levelsOf(const Lane &lane) const
+{
+    const Levels *levels = findLevels(lane.scaleId);
+    return levels && !levels->isHidden ? levels : nullptr;
+}
+
+PlotView::Levels PlotView::initialLevels(const Lane &lane) const
+{
     const ValueRange range = visibleRange(lane);
     ValueRange start = visibleValues(lane).value_or(range);
     start = {std::clamp(start.low, range.low, range.high),
@@ -469,53 +503,89 @@ void PlotView::showLevelsIn(int seriesId)
         const double quarter = (range.high - range.low) / 4;
         start = {range.low + quarter, range.high - quarter};
     }
-    m_levels->values = {start.high, start.low};
-    emit linesMoved();
-    refresh();
+    return {.scaleId = lane.scaleId, .values = {start.high, start.low}};
 }
 
-std::optional<std::array<double, 2>> PlotView::levels() const
+void PlotView::addMissingLevels(bool now)
 {
-    return m_levels ? std::optional(m_levels->values) : std::nullopt;
+    if (!m_measuresLevels) {
+        return;
+    }
+    const double enough = endTime() - std::min(m_span / 2, 1.0);
+    for (const Lane &lane : lanes()) {
+        if (findLevels(lane.scaleId)) {
+            continue;
+        }
+        const bool isReady = std::any_of(
+            lane.series.begin(), lane.series.end(), [&](const PlotSeries &item) {
+                const std::span<const PlotPoint> points = m_data.points(item.id);
+                return !points.empty() && (now || points.front().time <= enough);
+            });
+        if (isReady && visibleValues(lane)) {
+            m_levels.push_back(initialLevels(lane));
+        }
+    }
 }
 
-void PlotView::setLevel(std::size_t line, double value)
+std::optional<std::array<double, 2>> PlotView::levels(int scaleId) const
 {
-    if (m_levels) {
-        m_levels->values.at(line) = value;
-        emit linesMoved();
+    const Levels *levels = findLevels(scaleId);
+    return levels && !levels->isHidden ? std::optional(levels->values) : std::nullopt;
+}
+
+void PlotView::setLevel(int scaleId, std::size_t line, double value)
+{
+    if (const Levels *levels = findLevels(scaleId)) {
+        m_levels[static_cast<std::size_t>(levels - m_levels.data())].values.at(line) = value;
         refresh();
     }
 }
 
-QString PlotView::levelText(double value) const
+void PlotView::setLevelsHidden(int scaleId, bool hidden)
 {
-    const auto lane = levelLane();
-    if (!lane) {
-        return PlotData::valueText(value);
+    if (const Levels *levels = findLevels(scaleId)) {
+        const auto position = levels - m_levels.data();
+        if (hidden) {
+            m_levels[static_cast<std::size_t>(position)].isHidden = true;
+        } else {
+            m_levels.erase(m_levels.begin() + position);
+            addMissingLevels(true);
+        }
+        refresh();
     }
-    const ValueRange range = visibleRange(*lane);
-    return tickText(value, (range.high - range.low) / std::max(lane->graph.height(), 1));
 }
 
-std::optional<PlotView::Lane> PlotView::levelLane() const
+PlotView::LevelTexts PlotView::levelTexts(const Lane &lane, const Levels &levels) const
 {
-    if (m_levels) {
-        for (const Lane &lane : lanes()) {
-            if (std::any_of(lane.series.begin(), lane.series.end(), [this](const PlotSeries &item) {
-                    return item.id == m_levels->seriesId;
-                })) {
-                return lane;
+    // As exact as the picture.
+    const ValueRange range = visibleRange(lane);
+    const double step = (range.high - range.low) / std::max(lane.graph.height(), 1);
+    return {.values = {tickText(levels.values[0], step), tickText(levels.values[1], step)},
+            .difference = tr("\u0394Y %1").arg(
+                tickText(std::abs(levels.values[0] - levels.values[1]), step))};
+}
+
+void PlotView::updateLevelSpace()
+{
+    int width = 0;
+    for (const Lane &lane : lanes()) {
+        if (const Levels *levels = levelsOf(lane)) {
+            const LevelTexts texts = levelTexts(lane, *levels);
+            for (const QString &text :
+                 {texts.values[0], texts.values[1], texts.difference,
+                  QStringLiteral("\u0394Y -0.0000")}) { // for most values
+                width = std::max(width, fontMetrics().horizontalAdvance(text) + 12);
             }
         }
     }
-    return std::nullopt;
+    // It does not become narrower, so that the graphs do not jump with the values.
+    m_levelSpace = width > 0 ? std::max(m_levelSpace, width + 3) : 0;
 }
 
-std::array<QRect, 2> PlotView::levelLabels(const Lane &lane) const
+std::array<QRect, 2> PlotView::levelLabels(const Lane &lane, const Levels &levels) const
 {
     // As the labels of the times: on the outer sides.
-    const std::array<double, 2> &values = m_levels->values;
+    const std::array<double, 2> &values = levels.values;
     const std::size_t upper = values[0] >= values[1] ? 0 : 1;
     const std::size_t lower = 1 - upper;
     const QRect &rect = lane.graph;
@@ -528,35 +598,40 @@ std::array<QRect, 2> PlotView::levelLabels(const Lane &lane) const
                                rect.top(), border - 2 * LineLabelHeight);
     const int lowerY = clamped(std::round(yOf(rect, range, values[lower])),
                                upperY + LineLabelHeight, border - LineLabelHeight);
-    const int x = rect.left() - LineLabelWidth - 1;
+    const int x = rect.left() - LevelLabelWidth - 1;
     std::array<QRect, 2> result;
-    result[upper] = QRect(x, upperY, LineLabelWidth, LineLabelHeight);
-    result[lower] = QRect(x, lowerY, LineLabelWidth, LineLabelHeight);
+    result[upper] = QRect(x, upperY, LevelLabelWidth, LineLabelHeight);
+    result[lower] = QRect(x, lowerY, LevelLabelWidth, LineLabelHeight);
     return result;
 }
 
-std::optional<std::size_t> PlotView::levelAt(QPoint position) const
+std::optional<PlotView::LevelAt> PlotView::levelAt(QPoint position) const
 {
-    const auto lane = levelLane();
-    if (!lane || position.y() >= timeAxis().top()) {
+    const auto lane = laneAt(position.y());
+    const Levels *levels = lane ? levelsOf(*lane) : nullptr;
+    if (!levels) {
         return std::nullopt;
     }
-    const std::array<QRect, 2> labels = levelLabels(*lane);
+    const std::array<QRect, 2> labels = levelLabels(*lane, *levels);
     for (std::size_t i = 0; i < labels.size(); ++i) {
-        if (labels[i].contains(position)) {
-            return i;
+        // The value at the other end can be taken, too.
+        QRect value = labels[i];
+        value.setLeft(lane->graph.right() + 1);
+        value.setWidth(m_levelSpace);
+        if (labels[i].contains(position) || value.contains(position)) {
+            return LevelAt{lane->scaleId, i};
         }
     }
     if (!lane->graph.contains(position)) {
         return std::nullopt;
     }
     const ValueRange range = visibleRange(*lane);
-    const double c = std::abs(yOf(lane->graph, range, m_levels->values[0]) - position.y());
-    const double d = std::abs(yOf(lane->graph, range, m_levels->values[1]) - position.y());
-    if (std::min(c, d) > LineGrabDistance) {
+    const double first = std::abs(yOf(lane->graph, range, levels->values[0]) - position.y());
+    const double second = std::abs(yOf(lane->graph, range, levels->values[1]) - position.y());
+    if (std::min(first, second) > LineGrabDistance) {
         return std::nullopt;
     }
-    return c <= d ? 0 : 1;
+    return LevelAt{lane->scaleId, first <= second ? 0u : 1u};
 }
 
 void PlotView::setTimeTexts(const TimeTexts &texts)
@@ -663,12 +738,9 @@ void PlotView::drawLane(QPainter &painter, const Lane &lane)
     const double height = view.high - view.low;
 
     painter.setRenderHint(QPainter::Antialiasing, false);
-    const bool hasLevels
-        = m_levels && std::any_of(lane.series.begin(), lane.series.end(), [this](const auto &item) {
-              return item.id == m_levels->seriesId;
-          });
+    const Levels *levels = levelsOf(lane);
     const std::array<QRect, 2> labels
-        = hasLevels ? levelLabels(lane) : std::array<QRect, 2>{};
+        = levels ? levelLabels(lane, *levels) : std::array<QRect, 2>{};
     const double step = niceStep(height, std::max(rect.height() / 24, 3));
     for (double tick = std::ceil(view.low / step) * step; tick <= view.high; tick += step) {
         const int y = qRound(yOf(rect, view, tick));
@@ -722,8 +794,8 @@ void PlotView::drawLane(QPainter &painter, const Lane &lane)
         drawMeasuredTime(painter, rect);
     }
     painter.restore();
-    if (hasLevels) {
-        drawLevels(painter, lane);
+    if (levels) {
+        drawLevels(painter, lane, *levels);
     }
 
     if (m_cursorX) {
@@ -904,46 +976,39 @@ void PlotView::drawMeasuredTime(QPainter &painter, const QRect &rect)
     }
 }
 
-void PlotView::drawLevels(QPainter &painter, const Lane &lane)
+void PlotView::drawLevels(QPainter &painter, const Lane &lane, const Levels &levels)
 {
     painter.setRenderHint(QPainter::Antialiasing, false);
-    const std::array<QRect, 2> labels = levelLabels(lane);
+    const std::array<QRect, 2> labels = levelLabels(lane, levels);
+    const LevelTexts texts = levelTexts(lane, levels);
     const QRect &rect = lane.graph;
     const ValueRange range = visibleRange(lane);
+    std::array<QRect, 2> boxes = labels;
     for (std::size_t i = 0; i < labels.size(); ++i) {
-        const double y = yOf(rect, range, m_levels->values[i]);
+        const double y = yOf(rect, range, levels.values[i]);
         const bool isVisible = y >= rect.top() - 0.5 && y <= rect.bottom() + 0.5;
         if (isVisible) {
             painter.setPen(QPen(MeasuringLine, 1, i == 0 ? Qt::SolidLine : Qt::DashLine));
             painter.drawLine(rect.left(), qRound(y), rect.right(), qRound(y));
         }
-        drawLabel(painter, labels[i], i == 0 ? tr("C") : tr("D"), isVisible);
+        drawLabel(painter, labels[i], i == 0 ? tr("Y1") : tr("Y2"), isVisible);
+        // The value is beside the graph, so that it does not cover the latest samples.
+        boxes[i].setLeft(rect.right() + 3);
+        boxes[i].setWidth(m_levelSpace - 3);
+        drawLabel(painter, boxes[i], texts.values[i], isVisible);
     }
 
-    // The values, on the same side of the lines as the letters.
-    const auto widthOf = [&](const QString &text) {
-        return painter.fontMetrics().horizontalAdvance(text) + 12;
-    };
-    const std::array<double, 2> &values = m_levels->values;
-    std::array<QRect, 2> boxes = labels;
-    for (std::size_t i = 0; i < boxes.size(); ++i) {
-        const QString text = levelText(values[i]);
-        boxes[i].setWidth(widthOf(text));
-        boxes[i].moveRight(rect.right());
-        const double y = yOf(rect, range, values[i]);
-        drawLabel(painter, boxes[i], text, y >= rect.top() - 0.5 && y <= rect.bottom() + 0.5);
-    }
     const QRect &upper = boxes[0].top() < boxes[1].top() ? boxes[0] : boxes[1];
     const QRect &lower = boxes[0].top() < boxes[1].top() ? boxes[1] : boxes[0];
-    const QString difference = tr("C − D = %1").arg(levelText(values[0] - values[1]));
-    QRect box(0, 0, widthOf(difference), LineLabelHeight);
-    box.moveCenter({0, (upper.top() + lower.bottom()) / 2});
-    if (lower.top() - upper.bottom() > LineLabelHeight + 2) {
-        box.moveRight(rect.right());
+    QRect box = lower;
+    if (lower.top() - upper.bottom() > LineLabelHeight) {
+        box.moveCenter({box.center().x(), (upper.top() + lower.bottom()) / 2});
+    } else if (rect.bottom() - lower.bottom() >= upper.top() - rect.top()) {
+        box.moveTop(lower.bottom() + 1); // no space between them
     } else {
-        box.moveRight(std::min(upper.left(), lower.left()) - 2); // no space between them
+        box.moveBottom(upper.top() - 1);
     }
-    drawBox(painter, box, difference);
+    drawBox(painter, box, texts.difference);
 }
 
 void PlotView::drawBox(QPainter &painter, const QRect &rect, const QString &text)
@@ -1076,15 +1141,16 @@ void PlotView::mousePressEvent(QMouseEvent *event)
     m_drag = Drag::Time;
     m_dragStart = event->position().toPoint();
     m_dragEnd = endTime();
-    // First the horizontal lines: they are only in one graph, so the others can
-    // be taken somewhere else.
+    // First the horizontal lines: the others go through all graphs and the time
+    // axis, so they can be taken somewhere else.
     if (const auto level = levelAt(m_dragStart);
         level && !(event->modifiers() & Qt::ControlModifier)) {
         m_drag = Drag::Level;
-        m_dragLine = *level;
-        const Lane lane = *levelLane();
+        m_dragLine = level->line;
+        m_dragScale = level->scaleId;
+        const Lane lane = *laneAt(m_dragStart.y());
         const double offset = m_dragStart.y()
-            - yOf(lane.graph, visibleRange(lane), m_levels->values[m_dragLine]);
+            - yOf(lane.graph, visibleRange(lane), levels(m_dragScale)->at(m_dragLine));
         m_dragOffset = std::abs(offset) <= LineLabelHeight ? offset : 0;
         return;
     }
@@ -1166,12 +1232,13 @@ void PlotView::mouseMoveEvent(QMouseEvent *event)
         }
         break;
     case Drag::Level:
-        if (const auto lane = levelLane(); lane && moved.y() != 0) {
+        // Dragged into another graph, it stays in its own one.
+        if (const auto lane = laneOf(m_dragScale); lane && moved.y() != 0) {
             const QRect &rect = lane->graph;
             const ValueRange range = visibleRange(*lane);
             const double y = std::clamp(position.y() - m_dragOffset, double(rect.top()),
                                         double(rect.bottom()));
-            setLevel(m_dragLine, range.low
+            setLevel(m_dragScale, m_dragLine, range.low
                          + (rect.bottom() - y) / std::max(rect.height() - 1, 1)
                              * (range.high - range.low));
         }
@@ -1221,9 +1288,13 @@ void PlotView::contextMenuEvent(QContextMenuEvent *event)
         setFixedRange(id, std::nullopt);
     });
     automatic->setEnabled(fixedRange(lane->scaleId).has_value());
-    QAction *levelsHere = menu->addAction(tr("Value lines here"), this,
-                                          [this, id = lane->series.front().id] { showLevelsIn(id); });
-    levelsHere->setEnabled(isMeasuring());
+    if (const Levels *levels = findLevels(lane->scaleId)) {
+        menu->addAction(levels->isHidden ? tr("Show value lines here")
+                                         : tr("Hide value lines here"),
+                        this, [this, id = lane->scaleId, hidden = levels->isHidden] {
+                            setLevelsHidden(id, !hidden);
+                        });
+    }
 
     if (m_separate) {
         menu->addSeparator();
