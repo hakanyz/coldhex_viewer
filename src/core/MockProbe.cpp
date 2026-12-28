@@ -64,6 +64,7 @@ MockProbe::MockProbe(const std::vector<MemoryRegion> &regions,
         std::copy(region->data.begin(), region->data.end(),
                   ram.bytes.begin() + (region->range.address - ram.base));
     }
+    m_initialRam = m_ram;
 }
 
 ProbeStatus MockProbe::connect()
@@ -90,6 +91,18 @@ void MockProbe::setLinkBroken(bool broken)
     m_linkBroken = broken;
     if (broken) {
         m_connected = false;
+    }
+}
+
+void MockProbe::resetTarget()
+{
+    m_ram = m_initialRam;
+    m_moveCount = 0;
+    m_wasReset = true;
+    // C_DEBUGEN and DEMCR survive, C_HALT does not.
+    m_dhcsr &= dhcsr::CDebugEn;
+    if (m_dhcsr && (m_demcr & demcr::VcCoreReset)) {
+        m_dhcsr |= dhcsr::CHalt | dhcsr::SHalt;
     }
 }
 
@@ -125,6 +138,16 @@ ProbeStatus MockProbe::writeMem32(std::uint32_t address, std::uint32_t value)
     }
     if (address == dhcsr::Address) {
         writeDhcsr(value);
+        return ProbeStatus::Ok;
+    }
+    if (address == demcr::Address) {
+        m_demcr = value;
+        return ProbeStatus::Ok;
+    }
+    if (address == aircr::Address) {
+        if ((value & aircr::KeyMask) == aircr::Key && (value & aircr::SysResetReq)) {
+            resetTarget();
+        }
         return ProbeStatus::Ok;
     }
     if (address == fpb::CtrlAddress) {
@@ -182,7 +205,12 @@ ProbeStatus MockProbe::readWord(std::uint32_t address, std::uint32_t &value)
 {
     if (address == dhcsr::Address) {
         // Core register transfers complete at once, so S_REGRDY is always set.
-        value = m_dhcsr | dhcsr::SRegRdy;
+        value = m_dhcsr | dhcsr::SRegRdy | (m_wasReset ? dhcsr::SResetSt : 0);
+        m_wasReset = false;
+        return ProbeStatus::Ok;
+    }
+    if (address == demcr::Address) {
+        value = m_demcr;
         return ProbeStatus::Ok;
     }
     if (address == cpuid::Address) {
@@ -232,7 +260,11 @@ void MockProbe::writeDhcsr(std::uint32_t value)
 
 void MockProbe::moveValues()
 {
-    if (m_movingValues.empty() || (m_dhcsr & dhcsr::SHalt)) {
+    if (m_movingValues.empty()) {
+        return;
+    }
+    if (m_dhcsr & dhcsr::SHalt) {
+        m_lastMove = Clock::now(); // go on from here
         return;
     }
     for (const Clock::time_point now = Clock::now(); now - m_lastMove >= MoveInterval;) {

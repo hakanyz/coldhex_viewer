@@ -10,6 +10,7 @@ namespace {
 // All in milliseconds
 constexpr int ReconnectInterval = 1000;
 constexpr int IdleInterval = 50;     // only to notice a lost link
+constexpr int CpuInterval = 200;     // for the state of the processor
 constexpr int CompleteInterval = 50; // for everything beside the fast ranges
 // Up to here, QTimer is not exact enough and only the fast ranges are read in
 // every round.
@@ -38,9 +39,20 @@ PollingWorker::PollingWorker(QObject *parent)
 
 PollingWorker::~PollingWorker()
 {
-    if (m_probe) {
-        m_probe->disconnect();
+    closeProbe();
+}
+
+void PollingWorker::closeProbe()
+{
+    if (!m_probe) {
+        return;
     }
+    if (!m_cpu->release()) {
+        emit cpuLeftHeld();
+    }
+    m_cpu.reset();
+    m_probe->disconnect();
+    m_probe.reset();
 }
 
 void PollingWorker::findProbes()
@@ -57,6 +69,7 @@ void PollingWorker::start(const ProbeFactory &createProbe)
         emit connectFailed(status);
         return;
     }
+    m_cpu.emplace(*m_probe);
     m_lastComplete.reset();
     m_reportedRepeats = 0;
     m_lastRepeatReport.reset();
@@ -69,6 +82,9 @@ void PollingWorker::start(const ProbeFactory &createProbe)
         emit targetFound(m_probe->idcode(), bytes[0] | (bytes[1] << 8) | (bytes[2] << 16)
                                                 | (quint32{bytes[3]} << 24));
     }
+    if (!readCpuState(false)) {
+        return;
+    }
     updateTimer();
     startProgramCheck();
 }
@@ -78,10 +94,8 @@ void PollingWorker::stop()
     m_timer.stop();
     m_checkTimer.stop();
     sendSamples();
-    if (m_probe) {
-        m_probe->disconnect();
-        m_probe.reset();
-    }
+    closeProbe();
+    setCpuState(CpuState::Unknown);
     setState(State::Disconnected);
 }
 
@@ -152,15 +166,20 @@ void PollingWorker::poll()
             return;
         }
         setState(State::Connected);
+        if (!readCpuState(false)) {
+            return;
+        }
         updateTimer();
         startProgramCheck(); // it may have been programmed meanwhile
+    } else if (m_clock.elapsed() >= m_nextCpuRead && !readCpuState(true)) {
+        return;
     }
 
     // Without anything to read, still touch the target, so that a lost link is
     // noticed.
     if (isIdle()) {
         Snapshot unused;
-        handleLinkLoss(readBlocks(unused, {{cortexm::dhcsr::Address, 4}}));
+        handleLinkLoss(readBlocks(unused, {{cortexm::cpuid::Address, 4}}));
         return;
     }
     if (!waitForRound()) {
@@ -204,6 +223,59 @@ void PollingWorker::write(const ValueWrite &write, const QString &change)
         return;
     }
     emit writeDone(change);
+}
+
+bool PollingWorker::readCpuState(bool reportReset)
+{
+    m_nextCpuRead = m_clock.elapsed() + CpuInterval;
+    const CpuControl::Reading reading = m_cpu->read();
+    if (handleLinkLoss(reading.status)) {
+        return false;
+    }
+    if (reading.wasReset && reportReset) {
+        emit cpuWasReset();
+    }
+    setCpuState(reading.state);
+    return true;
+}
+
+void PollingWorker::setCpuState(CpuState state)
+{
+    if (state != m_cpuState) {
+        m_cpuState = state;
+        emit cpuStateChanged(state);
+    }
+}
+
+void PollingWorker::startCpu()
+{
+    if (m_state == State::Connected) {
+        finishCpuAction(CpuState::Running, m_cpu->start());
+    }
+}
+
+void PollingWorker::pauseCpu()
+{
+    if (m_state == State::Connected) {
+        finishCpuAction(CpuState::Paused, m_cpu->pause());
+    }
+}
+
+void PollingWorker::stopCpu()
+{
+    if (m_state == State::Connected) {
+        finishCpuAction(CpuState::Stopped, m_cpu->stop());
+    }
+}
+
+void PollingWorker::finishCpuAction(CpuState wanted, CpuControl::Result result)
+{
+    if (!result.done) {
+        emit cpuFailed(wanted, result.status);
+    }
+    if (!handleLinkLoss(result.status)) {
+        readCpuState(false);
+    }
 }
 
 void PollingWorker::setProgram(const std::vector<MemoryRegion> &program)
@@ -288,6 +360,7 @@ bool PollingWorker::handleLinkLoss(ProbeStatus status)
     sendSamples();
     m_probe->disconnect();
     emit linkLost(status);
+    setCpuState(CpuState::Unknown);
     setState(State::Reconnecting);
     m_timer.start(ReconnectInterval);
     return true;

@@ -33,7 +33,27 @@ inline constexpr std::uint32_t CMaskInts = 1u << 3;
 
 inline constexpr std::uint32_t SRegRdy = 1u << 16;
 inline constexpr std::uint32_t SHalt = 1u << 17;
+// The core was reset since the last read of this register.
+inline constexpr std::uint32_t SResetSt = 1u << 25;
 } // namespace dhcsr
+
+// Debug Exception and Monitor Control Register.
+namespace demcr {
+inline constexpr std::uint32_t Address = 0xE000EDFC;
+
+// Halts before the first instruction after a reset.
+inline constexpr std::uint32_t VcCoreReset = 1u << 0;
+} // namespace demcr
+
+// Application Interrupt and Reset Control Register.
+namespace aircr {
+inline constexpr std::uint32_t Address = 0xE000ED0C;
+
+inline constexpr std::uint32_t Key = 0x05FA0000;
+inline constexpr std::uint32_t KeyMask = 0xFFFF0000;
+// Resets the processor and the peripherals, but not the debug registers.
+inline constexpr std::uint32_t SysResetReq = 1u << 2;
+} // namespace aircr
 
 // Flash Patch and Breakpoint unit.
 namespace fpb {

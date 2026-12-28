@@ -16,8 +16,10 @@ endfunction()
 
 coldhex_add_test(test_cmsis_dap coldhex_ui)
 target_sources(test_cmsis_dap PRIVATE FakeDap.cpp FakeDap.h)
+coldhex_add_test(test_cpu_control)
 coldhex_add_test(test_elf_parser)
 coldhex_add_test(test_expression coldhex_ui)
+coldhex_add_test(test_main_window coldhex_ui)
 coldhex_add_test(test_mock_probe)
 coldhex_add_test(test_plot coldhex_ui)
 coldhex_add_test(test_registers coldhex_ui)
@@ -28,7 +30,8 @@ coldhex_add_test(test_workspace coldhex_ui)
 coldhex_add_test(test_dependencies libdwarf::dwarf-static hidapi::hidapi usb-1.0)
 
 # CI machines have no screen.
-set_tests_properties(test_expression test_plot test_registers test_watch_model test_workspace
+set_tests_properties(test_expression test_main_window test_plot test_registers test_watch_model
+    test_workspace
     PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen
 )
 

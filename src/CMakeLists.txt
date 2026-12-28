@@ -5,6 +5,8 @@ add_library(coldhex_core STATIC
     core/CmsisDapProbe.cpp
     core/CmsisDapProbe.h
     core/CortexMRegisters.h
+    core/CpuControl.cpp
+    core/CpuControl.h
     core/DapLink.cpp
     core/DapLink.h
     core/ElfImage.cpp

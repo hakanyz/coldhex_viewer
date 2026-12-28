@@ -40,6 +40,11 @@ All pictures show real values from an STM32F407, read with a CMSIS-DAP probe.
 - Moves the graphs to a window of their own, for a second screen
 - Exports the samples to CSV
 
+**Control**
+
+- Starts, pauses and stops the program in the target, only when you ask for it
+- Lets a program that it holds run again before it disconnects
+
 **Work without worries**
 
 - Loads the file again after every build and keeps the watch list
@@ -112,7 +117,36 @@ CMSIS-DAP probes. If a probe is not found, plug it in again.
 Only one program can use a probe at a time: close the debug session of the IDE
 first.
 
-In a graph:
+### Start, pause and stop
+
+Connecting does not disturb the program in the target. These buttons control it,
+and the status bar shows its state as read from the chip:
+
+| Button | Key | Effect |
+|---|---|---|
+| Connect | F1 | Connect to the target |
+| Disconnect | F2 | Disconnect; a program that is held runs again |
+| Start / Resume | F5 | Run from the beginning, or go on after a pause |
+| Pause | F6 | Hold the program where it is |
+| Stop | F7 | Reset the chip and hold it at the beginning of its program |
+
+**Be careful with motors and power stages.** While the program is paused, its
+control loops and protections stand still, but the hardware of the chip goes on:
+outputs keep their level and a running PWM continues. Stop resets the chip, so its
+pins are as after switching on. A warning asks before the first Pause or Stop of
+each connection; it can be turned off there, and on again in the **Target** menu.
+
+- If the probe is unplugged while the program is held, it stays held until the
+  connection is back or the board is reset.
+- A watchdog can reset the chip during a pause. The console tells about it.
+- After Stop, variables show their last values until Start, because a reset does
+  not clear the RAM.
+
+**Target > Pause reading** stops only the update of the values; the program in the
+target keeps running. Ctrl+R loads the `.elf` file again, which also happens by
+itself after every build.
+
+### Graphs
 
 | Action | Effect |
 |---|---|
@@ -164,7 +198,8 @@ example. Many SVD files do not tell this, so add such registers with care.
 - Values larger than 32 bits and structures are read in several steps, so the
   program may change them in between.
 - Compressed debug sections (`gcc -gz`) are not supported.
-- The program cannot halt, step or flash the target.
+- There are no breakpoints and no stepping, and ColdHex Viewer cannot write to
+  the Flash of the target.
 
 ## Build from source
 

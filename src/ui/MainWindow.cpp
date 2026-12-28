@@ -12,6 +12,7 @@
 #include "ui/WatchView.h"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QCompleter>
 #include <QDir>
@@ -100,6 +101,21 @@ std::vector<MockProbe::MovingValue> movingValues(const ElfSymbols &symbols)
     return result;
 }
 
+// Gives the action a key and shows it in the corner of its button.
+void addKey(QToolBar *bar, QAction *action, Qt::Key key)
+{
+    action->setShortcut(key);
+    action->setShortcutContext(Qt::ApplicationShortcut); // also in the window of the plot
+    action->setAutoRepeat(false);
+    QWidget *button = bar->widgetForAction(action);
+    auto *label = new QLabel(action->shortcut().toString(QKeySequence::NativeText));
+    label->setObjectName(QStringLiteral("key"));
+    label->setAttribute(Qt::WA_TransparentForMouseEvents);
+    auto *layout = new QVBoxLayout(button);
+    layout->setContentsMargins(0, 2, 4, 0);
+    layout->addWidget(label, 0, Qt::AlignTop | Qt::AlignRight);
+}
+
 } // namespace
 
 MainWindow::MainWindow(QWidget *parent)
@@ -171,6 +187,7 @@ void MainWindow::useSettings(const QString &folder)
     };
     choose(m_speedBox, "speed");
     choose(m_rateBox, "rate");
+    m_warnAction->setChecked(settings[QLatin1String("warnBeforeHolding")].toBool(true));
     m_lastProbe = settings[QLatin1String("probe")].toString();
     m_lastProgram = settings[QLatin1String("program")].toString();
 
@@ -212,6 +229,7 @@ void MainWindow::saveSettings()
         {QStringLiteral("plotWindow"), m_plotPanel->isWindow()},
         {QStringLiteral("speed"), m_speedBox->currentData().toInt()},
         {QStringLiteral("rate"), m_rateBox->currentData().toInt()},
+        {QStringLiteral("warnBeforeHolding"), m_warnAction->isChecked()},
         {QStringLiteral("probe"), m_lastProbe},
         {QStringLiteral("program"), m_lastProgram},
     };
@@ -307,14 +325,28 @@ void MainWindow::createActions()
     connect(m_openAction, &QAction::triggered, this, &MainWindow::chooseElf);
 
     m_reloadAction = new QAction(icon("reload"), tr("Reload"), this);
-    m_reloadAction->setShortcut(QKeySequence::Refresh);
+    m_reloadAction->setShortcut(Qt::CTRL | Qt::Key_R); // F5 starts the program
     m_reloadAction->setEnabled(false);
     connect(m_reloadAction, &QAction::triggered, &m_loader, &ElfLoader::reload);
 
+    m_startAction = new QAction(icon("start"), tr("Start"), this);
+    connect(m_startAction, &QAction::triggered, this,
+            [this] { QMetaObject::invokeMethod(m_worker, &PollingWorker::startCpu); });
     m_pauseAction = new QAction(icon("pause"), tr("Pause"), this);
-    m_pauseAction->setCheckable(true);
-    m_pauseAction->setToolTip(tr("Stop updating the values; the target keeps running"));
-    connect(m_pauseAction, &QAction::toggled, this, [this](bool paused) {
+    m_pauseAction->setToolTip(tr("Hold the program in the target where it is"));
+    connect(m_pauseAction, &QAction::triggered, this, [this] { holdCpu(CpuState::Paused); });
+    m_stopAction = new QAction(icon("stop"), tr("Stop"), this);
+    m_stopAction->setToolTip(tr("Reset the chip and hold it at the beginning of its program"));
+    connect(m_stopAction, &QAction::triggered, this, [this] { holdCpu(CpuState::Stopped); });
+
+    m_warnAction = new QAction(tr("Warn before Pause and Stop"), this);
+    m_warnAction->setCheckable(true);
+    m_warnAction->setChecked(true);
+
+    m_pauseReadingAction = new QAction(tr("Pause reading"), this);
+    m_pauseReadingAction->setCheckable(true);
+    m_pauseReadingAction->setToolTip(tr("Stop updating the values; the target keeps running"));
+    connect(m_pauseReadingAction, &QAction::toggled, this, [this](bool paused) {
         QMetaObject::invokeMethod(m_worker, [worker = m_worker, paused] {
             worker->setPaused(paused);
         });
@@ -339,10 +371,22 @@ void MainWindow::createActions()
     bar->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
     bar->setIconSize({20, 20});
     bar->addActions({m_connectAction, m_disconnectAction});
+    addKey(bar, m_connectAction, Qt::Key_F1);
+    addKey(bar, m_disconnectAction, Qt::Key_F2);
+    bar->addSeparator();
+    // These affect the target, so they look different.
+    for (QAction *action : {m_startAction, m_pauseAction, m_stopAction}) {
+        bar->addAction(action);
+        QWidget *button = bar->widgetForAction(action);
+        button->setProperty("controlsCpu", true);
+        // The change from "Start" to "Resume" must not move the others.
+        button->setMinimumWidth(button->fontMetrics().horizontalAdvance(tr("Resume")) + 34);
+    }
+    addKey(bar, m_startAction, Qt::Key_F5);
+    addKey(bar, m_pauseAction, Qt::Key_F6);
+    addKey(bar, m_stopAction, Qt::Key_F7);
     bar->addSeparator();
     bar->addActions({m_openAction, m_reloadAction});
-    bar->addSeparator();
-    bar->addAction(m_pauseAction);
     bar->addSeparator();
     bar->addActions({m_addAction, m_removeAction, m_plotAction});
 }
@@ -355,7 +399,11 @@ void MainWindow::createMenus()
     file->addAction(tr("Exit"), this, &QWidget::close);
 
     QMenu *target = menuBar()->addMenu(tr("Target"));
-    target->addActions({m_connectAction, m_disconnectAction, m_pauseAction});
+    target->addActions({m_connectAction, m_disconnectAction});
+    target->addSeparator();
+    target->addActions({m_startAction, m_pauseAction, m_stopAction, m_warnAction});
+    target->addSeparator();
+    target->addAction(m_pauseReadingAction);
 
     menuBar()->addAction(createPopupMenu()->menuAction());
     menuBar()->actions().last()->setText(tr("View"));
@@ -607,6 +655,9 @@ void MainWindow::createCentralArea()
     m_stateLabel = new QLabel;
     m_rateLabel = new QLabel;
     statusBar()->addWidget(m_stateLabel);
+    m_cpuLabel = new QLabel;
+    m_cpuLabel->setObjectName(QStringLiteral("cpuState"));
+    statusBar()->addWidget(m_cpuLabel);
     statusBar()->addPermanentWidget(m_rateLabel);
 }
 
@@ -617,6 +668,16 @@ void MainWindow::startWorker()
     connect(&m_workerThread, &QThread::finished, m_worker, &QObject::deleteLater);
     connect(m_worker, &PollingWorker::stateChanged, this, &MainWindow::showState);
     connect(m_worker, &PollingWorker::linkLost, this, &MainWindow::showLinkLoss);
+    connect(m_worker, &PollingWorker::cpuStateChanged, this, &MainWindow::showCpuState);
+    connect(m_worker, &PollingWorker::cpuFailed, this, &MainWindow::showCpuError);
+    connect(m_worker, &PollingWorker::cpuWasReset, this, [this] {
+        log(LogLevel::Warning, tr("The target was reset, by a watchdog, its reset button or its "
+                                  "own program."));
+    });
+    connect(m_worker, &PollingWorker::cpuLeftHeld, this, [this] {
+        log(LogLevel::Error, tr("The processor may still be halted, it could not be reached to "
+                                "start it. Reset the board or connect again."));
+    });
     connect(m_worker, &PollingWorker::readsRepeated, this, [this](int count) {
         log(LogLevel::Warning,
             (count == 1 ? tr("A read from the target was damaged and repeated.")
@@ -1009,12 +1070,115 @@ void MainWindow::showLinkLoss(ProbeStatus reason)
         break;
     }
     log(LogLevel::Error, tr("Connection lost, %1. Trying again.").arg(text));
+    if (m_cpuState == CpuState::Paused || m_cpuState == CpuState::Stopped) {
+        log(LogLevel::Warning, tr("The processor was halted and stays so until the connection is "
+                                  "back or the board is reset."));
+    }
+}
+
+void MainWindow::holdCpu(CpuState wanted)
+{
+    const auto hold = [this, wanted] {
+        QMetaObject::invokeMethod(m_worker, wanted == CpuState::Paused ? &PollingWorker::pauseCpu
+                                                                       : &PollingWorker::stopCpu);
+    };
+    if (m_holdingAllowed || !m_warnAction->isChecked()) {
+        hold();
+        return;
+    }
+    auto *question = new QMessageBox(QMessageBox::Warning, tr("The program will be held"),
+                                     tr("The code in the target will stand still, also its control "
+                                        "loops and protections."),
+                                     QMessageBox::Cancel, this);
+    question->setObjectName(QStringLiteral("holdQuestion"));
+    question->setAttribute(Qt::WA_DeleteOnClose);
+    question->setInformativeText(
+        tr("Pause: outputs keep their level, and a running PWM goes on.\n"
+           "Stop: the chip is reset, and its pins are as after switching on.\n\n"
+           "Is it safe for everything that is connected, such as a motor or a power stage? "
+           "This is asked once per connection."));
+    QPushButton *yes = question->addButton(
+        wanted == CpuState::Paused ? m_pauseAction->text() : m_stopAction->text(),
+        QMessageBox::AcceptRole);
+    question->setDefaultButton(QMessageBox::Cancel);
+    auto *never = new QCheckBox(tr("Do not show this again"));
+    never->setToolTip(tr("The menu Target turns it on again"));
+    question->setCheckBox(never);
+    connect(yes, &QPushButton::clicked, this, [this, hold, never] {
+        if (never->isChecked()) {
+            m_warnAction->setChecked(false);
+        }
+        m_holdingAllowed = m_state == PollingWorker::State::Connected;
+        hold();
+    });
+    question->open();
+}
+
+void MainWindow::showCpuState(CpuState state)
+{
+    const CpuState before = std::exchange(m_cpuState, state);
+    QString text;
+    QColor color;
+    switch (state) {
+    case CpuState::Unknown:
+        break;
+    case CpuState::Running:
+        text = tr("Running");
+        color = theme::Good;
+        if (before != CpuState::Unknown) {
+            log(LogLevel::Info, tr("The program in the target is running."));
+        }
+        break;
+    case CpuState::Paused:
+        text = tr("Paused");
+        color = theme::Warning;
+        if (before == CpuState::Unknown) {
+            log(LogLevel::Warning, tr("The processor is halted. Resume lets it go on."));
+        } else {
+            log(LogLevel::Info, tr("The program in the target is paused."));
+        }
+        break;
+    case CpuState::Stopped:
+        text = tr("Stopped at the beginning");
+        color = theme::Error;
+        log(LogLevel::Info, tr("The chip was reset and waits at the beginning of its program."));
+        break;
+    }
+    m_cpuLabel->setText(QStringLiteral("<b style=\"color:%1\">%2</b>").arg(color.name(), text));
+    m_startAction->setText(state == CpuState::Paused ? tr("Resume") : tr("Start"));
+    m_startAction->setToolTip(state == CpuState::Paused
+                                  ? tr("Go on where the program was paused")
+                                  : tr("Run the program from its beginning"));
+    updateControls();
+}
+
+void MainWindow::showCpuError(CpuState wanted, ProbeStatus status)
+{
+    const QString reason = IProbe::isConnectionError(status) ? tr("The connection was lost.")
+        : status == ProbeStatus::Ok                          ? tr("The target did not react.")
+                                    : tr("The target rejected the access.");
+    QString text;
+    switch (wanted) {
+    case CpuState::Running:
+        text = tr("The program could not be started.");
+        break;
+    case CpuState::Paused:
+        text = tr("The program could not be paused.");
+        break;
+    default:
+        text = tr("The chip could not be reset and held at the beginning of its program.");
+        break;
+    }
+    log(LogLevel::Error, text + QLatin1Char(' ') + reason);
 }
 
 void MainWindow::showState(PollingWorker::State state)
 {
     const bool changed = state != m_state;
     m_state = state;
+    if (state == PollingWorker::State::Disconnected) {
+        m_holdingAllowed = false; // the next target may be another one
+    }
 
     QString text;
     QColor color;
@@ -1025,10 +1189,10 @@ void MainWindow::showState(PollingWorker::State state)
         break;
     case PollingWorker::State::Connected:
         text = tr("Connected to %1").arg(m_probeBox->currentText());
-        if (m_pauseAction->isChecked()) {
-            text += tr(", paused");
+        if (m_pauseReadingAction->isChecked()) {
+            text += tr(", reading paused");
         }
-        color = m_pauseAction->isChecked() ? theme::Warning : theme::Good;
+        color = m_pauseReadingAction->isChecked() ? theme::Warning : theme::Good;
         break;
     case PollingWorker::State::Reconnecting:
         text = tr("Connection lost, trying again");
@@ -1042,7 +1206,7 @@ void MainWindow::showState(PollingWorker::State state)
         log(LogLevel::Info, text + QLatin1Char('.'));
     }
 
-    const bool live = state == PollingWorker::State::Connected && !m_pauseAction->isChecked();
+    const bool live = state == PollingWorker::State::Connected && !m_pauseReadingAction->isChecked();
     if (!live) {
         m_plotPanel->breakLines();
     }
@@ -1055,6 +1219,13 @@ void MainWindow::updateControls()
     const bool disconnected = m_state == PollingWorker::State::Disconnected;
     m_connectAction->setEnabled(disconnected);
     m_disconnectAction->setEnabled(!disconnected);
+    const bool connected = m_state == PollingWorker::State::Connected;
+    const bool running = m_cpuState == CpuState::Running;
+    const bool paused = m_cpuState == CpuState::Paused;
+    const bool stopped = m_cpuState == CpuState::Stopped;
+    m_startAction->setEnabled(connected && (paused || stopped));
+    m_pauseAction->setEnabled(connected && running);
+    m_stopAction->setEnabled(connected && (running || paused));
     m_probeBox->setEnabled(disconnected);
     m_findButton->setEnabled(disconnected);
     m_speedBox->setEnabled(disconnected && !isMockSelected());

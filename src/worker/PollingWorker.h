@@ -1,6 +1,7 @@
 #ifndef COLDHEX_WORKER_POLLINGWORKER_H
 #define COLDHEX_WORKER_POLLINGWORKER_H
 
+#include "core/CpuControl.h"
 #include "core/Memory.h"
 #include "core/ProbeList.h"
 #include "core/ValueFormat.h"
@@ -63,6 +64,11 @@ public slots:
                    const std::vector<MemoryRange> &fastRanges = {});
     // `change` describes the write; it comes back with the result.
     void write(const ValueWrite &write, const QString &change = {});
+    // Answered with cpuStateChanged() or cpuFailed(). A processor that is held by
+    // these is started again before leaving the target.
+    void startCpu();
+    void pauseCpu();
+    void stopCpu();
     // The expected Flash content, see flashContent(). It is compared with the
     // target now and after every connect. Nothing is compared if it is empty.
     void setProgram(const std::vector<MemoryRegion> &program);
@@ -83,6 +89,14 @@ signals:
     void samplesReady(const std::vector<Sample> &samples);
     void writeDone(const QString &change);
     void writeFailed(const QString &change, quint32 address, ProbeStatus status);
+    // Read from the target, also when something else changed it.
+    void cpuStateChanged(CpuState state);
+    // The target did not reach this state. `status` is Ok if it did not react.
+    void cpuFailed(CpuState wanted, ProbeStatus status);
+    // The target was reset, but not by stopCpu().
+    void cpuWasReset();
+    // The processor is still held after stop(), it could not be reached.
+    void cpuLeftHeld();
     // `address` is the first place that differs or cannot be read.
     void programChecked(PollingWorker::ProgramCheck result, quint32 address);
 
@@ -105,8 +119,16 @@ private:
     // Handles a lost link; returns true if that was the reason.
     bool handleLinkLoss(ProbeStatus status);
     void reportRepeatedReads();
+    // Returns false if the link is lost.
+    bool readCpuState(bool reportReset);
+    void setCpuState(CpuState state);
+    void finishCpuAction(CpuState wanted, CpuControl::Result result);
+    void closeProbe();
 
     std::unique_ptr<IProbe> m_probe;
+    std::optional<CpuControl> m_cpu; // while there is a probe
+    CpuState m_cpuState = CpuState::Unknown;
+    qint64 m_nextCpuRead = 0; // in milliseconds of m_clock
     std::vector<MemoryRange> m_blocks;
     std::vector<MemoryRange> m_fastBlocks;
     std::vector<Sample> m_samples; // not sent yet
