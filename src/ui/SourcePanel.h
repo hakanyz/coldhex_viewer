@@ -3,63 +3,32 @@
 
 #include "ui/SourceFinder.h"
 
-#include <QDateTime>
 #include <QGroupBox>
 #include <QJsonObject>
 
 #include <optional>
+#include <vector>
 
 class BreakpointList;
 class BreakpointModel;
-class CodeView;
 class QLabel;
-class QLineEdit;
-class QPushButton;
-class QTabWidget;
+class QSplitter;
 class QToolButton;
+class SourcePage;
+class SourcePart;
 
-// One source file, with a line above it if something is wrong with it.
-class SourcePage : public QWidget
-{
-    Q_OBJECT
-
-public:
-    explicit SourcePage(const QString &recordedPath, QWidget *parent = nullptr);
-
-    // As in the program file.
-    const QString &recordedPath() const { return m_recordedPath; }
-
-    // Reads the file if it changed. `programTime` is when the program was built.
-    void load(const SourceFinder &finder, const QDateTime &programTime);
-
-    // The line where the program stands, 0 for none.
-    void setHeldLine(int line);
-    CodeView *code() const { return m_code; }
-
-signals:
-    void searchRequested();
-
-private:
-    void updateNotice();
-
-    const QString m_recordedPath;
-    QString m_path; // empty if the file was not found
-    QDateTime m_time;
-    bool m_isReadable = false;
-    bool m_isNewer = false; // than the program
-    QWidget *m_notice = nullptr;
-    QLabel *m_noticeText = nullptr;
-    QPushButton *m_searchButton = nullptr;
-    CodeView *m_code = nullptr;
-};
-
-// The open source files, to read only.
+// The open source files, to read only. The panel can be split into parts, in up
+// to two rows that do not depend on each other.
 class SourcePanel : public QGroupBox
 {
     Q_OBJECT
 
 public:
+    static constexpr int MaxRows = 2;
+    static constexpr int MaxPartsInRow = 3;
+
     explicit SourcePanel(BreakpointModel &breakpoints, QWidget *parent = nullptr);
+    ~SourcePanel() override;
 
     // How many the target can have at once; nothing if it is not known.
     void setBreakpointCapacity(std::optional<int> count);
@@ -69,9 +38,10 @@ public:
     // The program was built again, so the files may be different.
     void reload();
 
-    // Paths are those of the program file.
+    // Paths are those of the program file. Opens the file where it is visible,
+    // otherwise in the part that was used last.
     void openFile(const QString &recordedPath, int line = 0);
-    // Where the program stands. Opens the file.
+    // Where the program stands. Opens the file, if possible where it is open.
     void showHeldLine(const QString &recordedPath, int line);
     void clearHeldLine();
     // After looking at something else, or while the panel was hidden.
@@ -80,6 +50,7 @@ public:
     // The open files and where they are. For the program of setProgram().
     QJsonObject saveState() const;
     void restoreState(const QJsonObject &state);
+    void setOwnWindow(bool ownWindow);
 
 signals:
     void fileShown(const QString &recordedPath);
@@ -87,35 +58,56 @@ signals:
     void breakpointClicked(const QString &recordedPath, int line);
     void breakpointSwitchRequested(const QString &recordedPath, int line, bool on);
     void allBreakpointsRequested();
+    // The user wants the panel in a window of its own, or back in its place.
+    void ownWindowRequested(bool ownWindow);
+
+protected:
+    // Closing the window puts the panel back in its place.
+    void closeEvent(QCloseEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
+    bool eventFilter(QObject *object, QEvent *event) override;
 
 private:
-    SourcePage *pageAt(int index) const;
-    SourcePage *open(const QString &recordedPath);
-    void loadPages();
+    QSplitter *rowAt(int index) const;
+    QSplitter *rowOf(const SourcePart *part) const;
+    std::vector<SourcePart *> parts() const; // row by row
+    std::vector<SourcePage *> pages() const; // of all parts
+    QSplitter *addRow();
+    SourcePart *addPart(QSplitter *row, int index);
+    // Its files are lost, unless they were moved.
+    void removePart(SourcePart *part);
+    void removeAllParts(); // but one, which is empty
+    void activate(SourcePart *part);
+    // Shows the file also in a new part.
+    void split(SourcePart *part, const QString &recordedPath, Qt::Orientation direction);
+    // The files go to the part beside it.
+    void closeSplit(SourcePart *part);
+    void showMenu(SourcePart *part, const QString &recordedPath, const QPoint &globalPosition);
+
+    SourcePage *open(SourcePart *part, const QString &recordedPath);
+    // Where the file is in front; the part used last goes first.
+    SourcePart *partShowing(const QString &recordedPath) const;
+    SourcePart *partWith(const QString &recordedPath) const; // also behind others
+    void load(SourcePage *page) const;
     void search(const QString &recordedPath);
     void updateEmpty();
     void showBreakpoints();
-    CodeView *currentCode() const;
-    // The bar to search in the text of the current file.
-    void createSearchBar();
-    void openSearchBar();
-    void closeSearchBar();
-    void searchText();
-    void searchNext(bool backward);
-    void showMatches();
-    bool eventFilter(QObject *object, QEvent *event) override;
+    void addKeys();
+    void placeControls();
 
     BreakpointModel &m_breakpoints;
     std::optional<int> m_breakpointCapacity;
+    QWidget *m_controls = nullptr; // buttons in the line of the title
     QToolButton *m_breakpointButton = nullptr;
+    QToolButton *m_windowButton = nullptr;
     BreakpointList *m_breakpointList = nullptr;
     SourceFinder m_finder;
     QString m_programPath;
-    QTabWidget *m_files = nullptr;
+    QString m_heldPath;
+    int m_heldLine = 0; // where the program stands, 0 for none
+    QSplitter *m_rows = nullptr; // of splitters with the parts of a row
+    SourcePart *m_active = nullptr; // the part used last, never nullptr
     QLabel *m_empty = nullptr;
-    QWidget *m_searchBar = nullptr;
-    QLineEdit *m_searchEdit = nullptr;
-    QLabel *m_matches = nullptr;
 };
 
 #endif // COLDHEX_UI_SOURCEPANEL_H

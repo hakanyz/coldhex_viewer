@@ -5,21 +5,26 @@
 #include "ui/SourceFileModel.h"
 #include "ui/SourceFinder.h"
 #include "ui/SourcePanel.h"
+#include "ui/SourcePart.h"
 
 #include <QAbstractButton>
 #include <QAction>
 #include <QComboBox>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollBar>
+#include <QSplitter>
+#include <QTabBar>
 #include <QTabWidget>
 #include <QTemporaryDir>
 #include <QTextBlock>
 #include <QToolButton>
 #include <QTreeView>
+#include <QWindow>
 #include <QtTest>
 
 // Finding and showing the source code of a program.
@@ -42,6 +47,12 @@ private slots:
     void panelRemembersFiles();
     void codeViewSearches();
     void panelSearches();
+    void panelSplits();
+    void panelClosesParts();
+    void panelShowsHeldLineInParts();
+    void panelRemembersParts();
+    void windowShowsSourceInOwnWindow();
+    void windowRemembersSourceWindow();
     void windowShowsWhereItIsPaused();
     void windowLeavesSourceClosed();
     void windowOpensFilesFromList();
@@ -63,6 +74,54 @@ private:
         return file.open(QIODevice::WriteOnly) && file.write(content) == content.size()
             ? file.fileName()
             : QString();
+    }
+    // Row by row, as on the screen.
+    static QList<SourcePart *> partsOf(const QWidget &panel)
+    {
+        QList<SourcePart *> result;
+        const auto *rows = panel.findChild<QSplitter *>();
+        for (int row = 0; row < rows->count(); ++row) {
+            const auto *splitter = qobject_cast<QSplitter *>(rows->widget(row));
+            for (int i = 0; i < splitter->count(); ++i) {
+                result.append(qobject_cast<SourcePart *>(splitter->widget(i)));
+            }
+        }
+        return result;
+    }
+    static QTabWidget *tabsOf(const QWidget &panel, int part)
+    {
+        return partsOf(panel).at(part)->findChild<QTabWidget *>("sourceFiles");
+    }
+    // The files of each part; "*" for the one in front.
+    static QStringList shownParts(const QWidget &panel)
+    {
+        QStringList result;
+        for (const SourcePart *part : partsOf(panel)) {
+            QStringList names;
+            for (const SourcePage *page : part->pages()) {
+                names.append(QFileInfo(page->recordedPath()).fileName()
+                             + (page == part->currentPage() ? "*" : ""));
+            }
+            result.append(names.join(' '));
+        }
+        return result;
+    }
+    // Right click on a tab, then a click in the menu. False if it is disabled.
+    static bool choose(QWidget &panel, int part, int tab, const QString &text)
+    {
+        auto *bar = tabsOf(panel, part)->tabBar();
+        emit bar->customContextMenuRequested(bar->tabRect(tab).center());
+        auto *menu = panel.findChild<QMenu *>("sourceMenu");
+        bool isEnabled = false;
+        for (QAction *action : menu->actions()) {
+            if (action->text() == text) {
+                isEnabled = action->isEnabled();
+                action->trigger();
+            }
+        }
+        delete menu;
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        return isEnabled;
     }
     static void setTime(const QString &path, const QDateTime &time)
     {
@@ -433,6 +492,290 @@ public:
 };
 
 } // namespace
+
+void TestSource::panelSplits()
+{
+    write("src/a.c");
+    write("src/b.c");
+    BreakpointModel breakpoints;
+    SourcePanel panel(breakpoints);
+    panel.resize(900, 600);
+    panel.show();
+    panel.setProgram(path("app.elf"));
+    panel.openFile("src/a.c");
+    QVERIFY(!choose(panel, 0, 0, "Close split")); // there is only one
+
+    // The buttons are above the files, also with a longer text.
+    const auto *button = panel.findChild<QToolButton *>("sourceWindow");
+    const auto place = [&](const QWidget *widget) {
+        return QRect(widget->mapTo(&panel, QPoint()), widget->size());
+    };
+    const QRect before = place(button);
+    panel.setBreakpointCapacity(6);
+    QTRY_VERIFY(place(panel.findChild<QToolButton *>("breakpointButton")).right()
+                < place(button).left());
+    QCOMPARE(place(button).right(), before.right());
+    QVERIFY(place(button).bottom() <= place(tabsOf(panel, 0)).top());
+
+    // The same file twice, then another one in the new part.
+    QVERIFY(choose(panel, 0, 0, "Split right"));
+    QCOMPARE(shownParts(panel), (QStringList{"a.c*", "a.c*"}));
+    panel.openFile("src/b.c");
+    QCOMPARE(shownParts(panel), (QStringList{"a.c*", "a.c b.c*"}));
+    panel.openFile("src/a.c", 2); // where it is visible
+    QCOMPARE(shownParts(panel), (QStringList{"a.c*", "a.c b.c*"}));
+    QCOMPARE(partsOf(panel).at(0)->currentPage()->code()->textCursor().blockNumber(), 1);
+
+    // Not more than three in a row, and two rows.
+    QVERIFY(choose(panel, 0, 0, "Split right"));
+    QCOMPARE(shownParts(panel), (QStringList{"a.c*", "a.c*", "a.c b.c*"}));
+    QVERIFY(!choose(panel, 0, 0, "Split right"));
+    QVERIFY(choose(panel, 2, 1, "Split down"));
+    QCOMPARE(shownParts(panel), (QStringList{"a.c*", "a.c*", "a.c b.c*", "b.c*"}));
+    QVERIFY(!choose(panel, 0, 0, "Split down"));
+    QVERIFY(!choose(panel, 3, 0, "Split down"));
+    QVERIFY(choose(panel, 3, 0, "Split right")); // the rows are independent
+    QVERIFY(choose(panel, 3, 0, "Split right"));
+    QVERIFY(!choose(panel, 3, 0, "Split right"));
+    QCOMPARE(shownParts(panel).size(), 6);
+    const QList<SourcePart *> all = partsOf(panel);
+    QTRY_VERIFY(std::all_of(all.begin(), all.end(), [&](const SourcePart *part) {
+        return part->width() > 200 && part->height() > 200;
+    }));
+
+    // A click on a tab chooses the part for the next file.
+    emit tabsOf(panel, 1)->tabBarClicked(0);
+    write("src/c.c");
+    panel.openFile("src/c.c");
+    QCOMPARE(shownParts(panel).at(1), "a.c c.c*");
+    // So does the focus.
+    panel.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&panel));
+    all.at(0)->currentPage()->code()->setFocus();
+    panel.openFile("src/d.c");
+    QCOMPARE(shownParts(panel).at(0), "a.c d.c*");
+
+    panel.setProgram(path("other.elf"));
+    QCOMPARE(shownParts(panel), (QStringList{""}));
+}
+
+void TestSource::panelClosesParts()
+{
+    BreakpointModel breakpoints;
+    SourcePanel panel(breakpoints);
+    panel.setProgram(path("app.elf"));
+    panel.openFile("a.c");
+    choose(panel, 0, 0, "Split right");
+    panel.openFile("b.c");
+    choose(panel, 1, 0, "Split down");
+    panel.openFile("c.c");
+    QCOMPARE(shownParts(panel), (QStringList{"a.c*", "a.c b.c*", "a.c c.c*"}));
+
+    // No file is lost, and none is there twice.
+    QVERIFY(choose(panel, 1, 0, "Close split"));
+    QCOMPARE(shownParts(panel), (QStringList{"a.c* b.c", "a.c c.c*"}));
+    QVERIFY(choose(panel, 0, 0, "Close split")); // the only one of its row
+    QCOMPARE(shownParts(panel), (QStringList{"a.c c.c* b.c"}));
+
+    // A part goes with its last file, but one part always stays.
+    choose(panel, 0, 0, "Split down");
+    emit tabsOf(panel, 1)->tabCloseRequested(0);
+    QCOMPARE(shownParts(panel), (QStringList{"a.c c.c* b.c"}));
+    for (int i = 0; i < 3; ++i) {
+        emit panel.findChild<QTabWidget *>("sourceFiles")->tabCloseRequested(0);
+    }
+    QCOMPARE(shownParts(panel), (QStringList{""}));
+    panel.openFile("a.c");
+    QCOMPARE(shownParts(panel), (QStringList{"a.c*"}));
+}
+
+void TestSource::panelShowsHeldLineInParts()
+{
+    const QByteArray text = QByteArray("int a;\n").repeated(500);
+    write("a.c", text);
+    write("b.c", text);
+    BreakpointModel breakpoints;
+    SourcePanel panel(breakpoints);
+    panel.resize(900, 600);
+    panel.show();
+    panel.setProgram(path("app.elf"));
+    panel.openFile("b.c");
+    panel.openFile("a.c");
+    choose(panel, 0, 1, "Split right");
+    const auto part = [&](int index) { return partsOf(panel).at(index); };
+    const auto top = [&](int index) {
+        return part(index)->currentPage()->code()->verticalScrollBar()->value();
+    };
+    QTest::qWait(50);
+
+    // Only one of the two places moves, but both have the mark.
+    panel.showHeldLine("a.c", 400);
+    QCOMPARE(part(0)->currentPage()->code()->heldLine(), 400);
+    QCOMPARE(part(1)->currentPage()->code()->heldLine(), 400);
+    QCOMPARE(top(0), 0);
+    QVERIFY(top(1) > 300);
+
+    // Where the file is open, also behind another one.
+    panel.showHeldLine("b.c", 300);
+    QCOMPARE(shownParts(panel), (QStringList{"b.c* a.c", "a.c*"}));
+    QCOMPARE(part(1)->currentPage()->code()->heldLine(), 0);
+    // A new part has the mark, too, and shows the same place.
+    QVERIFY(top(0) > 200);
+    choose(panel, 0, 0, "Split down");
+    QCOMPARE(part(2)->currentPage()->code()->heldLine(), 300);
+    QTRY_VERIFY(top(2) > 200);
+    // A file that is not open goes to the part that was used last.
+    panel.showHeldLine("c.c", 1);
+    QCOMPARE(shownParts(panel), (QStringList{"b.c* a.c", "a.c*", "b.c c.c*"}));
+    panel.clearHeldLine();
+    QCOMPARE(part(2)->currentPage()->code()->heldLine(), 0);
+}
+
+void TestSource::panelRemembersParts()
+{
+    BreakpointModel breakpoints;
+    SourcePanel panel(breakpoints);
+    panel.setProgram(path("app.elf"));
+    panel.openFile("a.c");
+    choose(panel, 0, 0, "Split down");
+    panel.openFile("b.c");
+    choose(panel, 1, 0, "Split right");
+    panel.openFile("c.c");
+    panel.openFile("b.c"); // the second part is now the active one
+    const QStringList expected{"a.c*", "a.c b.c*", "a.c c.c*"};
+    panel.resize(900, 600);
+    panel.show();
+    const auto sizes = [](const QWidget &widget) {
+        QList<QList<int>> result;
+        for (const QSplitter *splitter : widget.findChildren<QSplitter *>()) {
+            result.append(splitter->sizes());
+        }
+        return result;
+    };
+    panel.findChildren<QSplitter *>().at(0)->setSizes({200, 350});
+    qobject_cast<QSplitter *>(partsOf(panel).at(1)->parentWidget())->setSizes({300, 600});
+    QCOMPARE(shownParts(panel), expected);
+    const QJsonObject state = panel.saveState();
+
+    SourcePanel other(breakpoints);
+    other.setProgram(path("app.elf"));
+    other.restoreState(state);
+    QCOMPARE(shownParts(other), expected);
+    other.resize(900, 600);
+    other.show();
+    QCOMPARE(sizes(other), sizes(panel));
+    other.openFile("d.c");
+    QCOMPARE(shownParts(other).at(1), "a.c b.c d.c*");
+
+    // Damaged: too many, and without files.
+    const QJsonObject part{{"files", QJsonArray{"a.c", 3, "a.c"}}};
+    const QJsonObject row{{"parts", QJsonArray{part, 1, part, QJsonObject(), part, part, part}},
+                          {"widths", "%"}};
+    SourcePanel damaged(breakpoints);
+    damaged.restoreState({{"rows", QJsonArray{3, row, QJsonObject(), row, row}}, {"heights", 1}});
+    QCOMPARE(shownParts(damaged), QStringList(6, "a.c*"));
+    damaged.restoreState({{"rows", "x"}});
+    QCOMPARE(shownParts(damaged).size(), 6);
+}
+
+void TestSource::windowShowsSourceInOwnWindow()
+{
+    Window window;
+    window.begin();
+    auto *panel = window.findChild<SourcePanel *>();
+    auto *button = window.findChild<QToolButton *>("sourceWindow");
+    window.action("Source")->trigger();
+    panel->openFile("sample.c");
+    QVERIFY(!panel->isWindow());
+    button->click();
+    QVERIFY(panel->isWindow());
+    QVERIFY(panel->isVisible());
+    QCOMPARE(shownParts(*panel), (QStringList{"sample.c*"}));
+
+    // The keys work there, too.
+    panel->activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(panel));
+    QTest::keyClick(panel, Qt::Key_F6);
+    QTRY_VERIFY(window.cpuText().contains("Paused at"));
+    QVERIFY(code(*panel)->heldLine() > 0);
+    QTest::keyClick(panel, Qt::Key_F5);
+    QTRY_VERIFY(window.cpuText().contains("Running"));
+
+    // The question is asked there, only once, and blocks both windows.
+    window.action("Warn before Pause and Stop")->setChecked(true);
+    window.action("Disconnect")->trigger(); // it is asked once per connection
+    QTRY_VERIFY(window.action("Connect")->isEnabled());
+    window.action("Connect")->trigger();
+    QTRY_VERIFY(window.cpuText().contains("Running"));
+    QTest::keyClick(panel, Qt::Key_F6);
+    QTest::keyClick(panel, Qt::Key_F6);
+    const auto questions = window.findChildren<QMessageBox *>("holdQuestion");
+    QCOMPARE(questions.size(), 1);
+    QCOMPARE(questions.at(0)->parentWidget(), panel);
+    questions.at(0)->reject();
+    QTRY_VERIFY(!window.findChild<QMessageBox *>("holdQuestion"));
+    window.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&window));
+    QTest::keyClick(&window, Qt::Key_F6);
+    QTest::keyClick(panel, Qt::Key_F6);
+    QCOMPARE(window.findChildren<QMessageBox *>("holdQuestion").size(), 1);
+    QCOMPARE(window.findChild<QMessageBox *>("holdQuestion")->parentWidget(), &window);
+    window.findChild<QMessageBox *>("holdQuestion")->reject();
+    QTRY_VERIFY(!window.findChild<QMessageBox *>("holdQuestion"));
+    window.action("Warn before Pause and Stop")->setChecked(false);
+    QVERIFY(window.cpuText().contains("Running"));
+
+    // The Source button hides it, and it stays a window.
+    window.action("Source")->trigger();
+    QVERIFY(!panel->isVisible());
+    window.action("Source")->trigger();
+    QVERIFY(panel->isVisible());
+    QVERIFY(panel->isWindow());
+
+    // Closing it puts it back beside the watch list.
+    panel->close();
+    QTRY_VERIFY(!panel->isWindow());
+    QVERIFY(panel->isVisible());
+    QVERIFY(!button->isChecked());
+    QVERIFY(panel->mapTo(&window, QPoint()).x()
+            < window.findChild<QTreeView *>("watch")->mapTo(&window, QPoint()).x());
+    // And the keys are not ambiguous.
+    window.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&window));
+    QTest::keyClick(&window, Qt::Key_F6);
+    QTRY_VERIFY(window.cpuText().contains("Paused at"));
+}
+
+void TestSource::windowRemembersSourceWindow()
+{
+    {
+        MainWindow window;
+        window.useSettings(m_dir->path());
+        window.show();
+        window.findChild<SourcePanel *>()->setOwnWindow(true);
+        for (QAction *action : window.findChildren<QAction *>()) {
+            if (action->text() == "Source") {
+                action->trigger();
+            }
+        }
+        QVERIFY(window.findChild<SourcePanel *>()->isVisible());
+        window.close();
+    }
+    MainWindow window;
+    window.useSettings(m_dir->path());
+    window.show();
+    auto *panel = window.findChild<SourcePanel *>();
+    QVERIFY(panel->isWindow());
+    QVERIFY(panel->isVisible());
+    QCOMPARE(panel->windowHandle()->transientParent(), window.windowHandle());
+
+    // It does not keep the application running after the main window.
+    QTimer::singleShot(0, &window, &QWidget::close);
+    QTimer timeout;
+    connect(&timeout, &QTimer::timeout, qApp, [] { QApplication::exit(1); });
+    timeout.start(3000);
+    QCOMPARE(QApplication::exec(), 0);
+}
 
 void TestSource::windowShowsWhereItIsPaused()
 {

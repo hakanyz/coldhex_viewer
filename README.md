@@ -173,15 +173,21 @@ The **Files** tab lists the files that are in the program, by folder and with th
 functions. Type a part of a name to find a file or function, and click it to open
 the code. It is only shown, not edited.
 
-The **Source** button shows and hides the code beside the watch list. When the
+The **Source** button shows and hides the code beside the watch list, and **Own
+window** moves it to a window of its own, for example on a second screen. When the
 program is paused, its line is marked. The place in the status bar, such as
 `Paused at main.c:257`, is a link to that line.
 
 | Action | Effect |
 |---|---|
 | Click beside a line number | Set or remove a breakpoint |
+| Right click on a file tab | **Split right**, **Split down** or **Close split** |
 | Ctrl+F | Find text in the file |
 | F3, Shift+F3 | Next and previous match |
+
+Up to six files are visible at once, in two rows with up to three parts each. The
+same file can be in several parts, to see two of its places. A new file opens in the
+part you clicked last, which has the blue line on its tab.
 
 A small dot marks the lines where a breakpoint can be; the others have no code. The
 program stops before it executes the line, and Resume goes on. The button above the

@@ -104,6 +104,9 @@ private:
 
     void log(LogLevel level, const QString &text);
     void setPlotWindow(bool ownWindow);
+    void setSourceWindow(bool ownWindow);
+    // The user asked for it, so it opens if it is closed.
+    void showSource();
 
     void saveSettings();
     void saveProgram(); // the watch list and plot of the current program
@@ -193,6 +196,8 @@ private:
     QSplitter *m_splitter = nullptr; // these two and plot
     QByteArray m_splitterState;
     QByteArray m_plotWindowGeometry;
+    QByteArray m_sourceSplitterState; // while the source has its own window
+    QByteArray m_sourceWindowGeometry;
     ConsoleDock *m_console = nullptr;
     QLabel *m_stateLabel = nullptr;
     QLabel *m_cpuLabel = nullptr;

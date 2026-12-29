@@ -197,6 +197,9 @@ void MainWindow::useSettings(const QString &folder)
     m_splitterState = bytes("splitter");
     m_splitter->restoreState(m_splitterState);
     m_sourceSplitter->restoreState(bytes("sourceSplitter"));
+    m_sourceWindowGeometry = bytes("sourceGeometry");
+    winId(); // the window of the source belongs to this one, which is not shown yet
+    m_sourcePanel->setOwnWindow(settings[QLatin1String("sourceWindow")].toBool());
     m_sourceAction->setChecked(settings[QLatin1String("source")].toBool());
     m_plotWindowGeometry = bytes("plotGeometry");
     m_plotPanel->setOwnWindow(settings[QLatin1String("plotWindow")].toBool());
@@ -242,6 +245,11 @@ void MainWindow::saveSettings()
     } else if (m_plotPanel->isVisible()) {
         m_splitterState = m_splitter->saveState();
     }
+    if (m_sourcePanel->isWindow()) {
+        m_sourceWindowGeometry = m_sourcePanel->saveGeometry();
+    } else {
+        m_sourceSplitterState = m_sourceSplitter->saveState();
+    }
     const auto text = [](const QByteArray &bytes) { return QString::fromLatin1(bytes.toBase64()); };
     const QJsonObject settings{
         {QStringLiteral("geometry"), text(saveGeometry())},
@@ -250,7 +258,9 @@ void MainWindow::saveSettings()
         {QStringLiteral("consoleHeight"), m_console->openHeight()},
         {QStringLiteral("splitter"), text(m_splitterState)},
         {QStringLiteral("source"), m_sourceAction->isChecked()},
-        {QStringLiteral("sourceSplitter"), text(m_sourceSplitter->saveState())},
+        {QStringLiteral("sourceSplitter"), text(m_sourceSplitterState)},
+        {QStringLiteral("sourceGeometry"), text(m_sourceWindowGeometry)},
+        {QStringLiteral("sourceWindow"), m_sourcePanel->isWindow()},
         {QStringLiteral("plotGeometry"), text(m_plotWindowGeometry)},
         {QStringLiteral("plotWindow"), m_plotPanel->isWindow()},
         {QStringLiteral("speed"), m_speedBox->currentData().toInt()},
@@ -653,7 +663,7 @@ void MainWindow::createFilePage()
     });
     const auto open = [this](const QModelIndex &index) {
         if (const QString path = SourceFileModel::pathOf(index); !path.isEmpty()) {
-            m_sourceAction->setChecked(true);
+            showSource();
             m_sourcePanel->openFile(path, SourceFileModel::lineOf(index));
         }
     };
@@ -736,6 +746,10 @@ void MainWindow::createCentralArea()
     m_sourcePanel = new SourcePanel(*m_breakpointModel);
     m_sourcePanel->setObjectName(QStringLiteral("sourcePanel"));
     m_sourcePanel->hide();
+    // The keys also work while the source has its own window.
+    m_sourcePanel->addActions(
+        {m_connectAction, m_disconnectAction, m_startAction, m_pauseAction, m_stopAction});
+    connect(m_sourcePanel, &SourcePanel::ownWindowRequested, this, &MainWindow::setSourceWindow);
     connect(m_sourcePanel, &SourcePanel::breakpointClicked, this, &MainWindow::toggleBreakpoint);
     connect(m_sourcePanel, &SourcePanel::breakpointSwitchRequested, this,
             &MainWindow::switchBreakpoint);
@@ -770,7 +784,7 @@ void MainWindow::createCentralArea()
     m_cpuLabel = new QLabel;
     m_cpuLabel->setObjectName(QStringLiteral("cpuState"));
     connect(m_cpuLabel, &QLabel::linkActivated, this, [this] {
-        m_sourceAction->setChecked(true);
+        showSource();
         m_sourcePanel->returnToHeldLine();
     });
     statusBar()->addWidget(m_cpuLabel);
@@ -961,6 +975,32 @@ void MainWindow::setPlotWindow(bool ownWindow)
         m_splitter->restoreState(m_splitterState);
     }
     m_plotPanel->setVisible(!m_watchModel->plottedSeries().empty());
+}
+
+void MainWindow::setSourceWindow(bool ownWindow)
+{
+    if (ownWindow) {
+        m_sourceSplitterState = m_sourceSplitter->saveState();
+        m_sourcePanel->setParent(this, Qt::Window);
+        m_sourcePanel->setWindowTitle(tr("Source - %1").arg(QApplication::applicationName()));
+        if (!m_sourcePanel->restoreGeometry(m_sourceWindowGeometry)) {
+            m_sourcePanel->resize(1200, 800);
+        }
+    } else {
+        m_sourceWindowGeometry = m_sourcePanel->saveGeometry();
+        m_sourceSplitter->insertWidget(0, m_sourcePanel);
+        m_sourceSplitter->restoreState(m_sourceSplitterState);
+    }
+    m_sourcePanel->setVisible(m_sourceAction->isChecked());
+}
+
+void MainWindow::showSource()
+{
+    m_sourceAction->setChecked(true);
+    if (m_sourcePanel->isWindow()) {
+        m_sourcePanel->setWindowState(m_sourcePanel->windowState() & ~Qt::WindowMinimized);
+        m_sourcePanel->raise();
+    }
 }
 
 void MainWindow::useChips(const QString &folder)
@@ -1274,10 +1314,15 @@ void MainWindow::askToHold(const QString &actionText, const std::function<void()
         action();
         return;
     }
+    // Where the user is, which can be the window of the source on another screen.
+    QWidget *parent = this;
+    if (m_sourcePanel->isWindow() && m_sourcePanel->isActiveWindow()) {
+        parent = m_sourcePanel;
+    }
     auto *question = new QMessageBox(QMessageBox::Warning, tr("The program will be held"),
                                      tr("The code in the target will stand still, also its control "
                                         "loops and protections."),
-                                     QMessageBox::Cancel, this);
+                                     QMessageBox::Cancel, parent);
     question->setObjectName(QStringLiteral("holdQuestion"));
     question->setAttribute(Qt::WA_DeleteOnClose);
     question->setInformativeText(

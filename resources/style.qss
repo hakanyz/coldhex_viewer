@@ -67,12 +67,16 @@ QScrollBar::add-page, QScrollBar::sub-page { background: none; }
 QMainWindow::separator { background: #202124; width: 5px; height: 5px; }
 QStatusBar::item { border: none; }
 QTabWidget::pane { border: 1px solid #3C3F41; border-radius: 4px; top: -1px; }
-QTabBar::tab { background: #202124; color: #9A9DA3; border: 1px solid #3C3F41; border-bottom: none; border-top-left-radius: 4px; border-top-right-radius: 4px; margin-right: 2px; padding: 6px 16px; }
+QTabBar { font-size: 10pt; }
+QTabBar::tab { background: #202124; color: #9A9DA3; border: 1px solid #3C3F41; border-bottom: none; border-top-left-radius: 4px; border-top-right-radius: 4px; margin-right: 2px; height: 24px; padding: 0 9px; }
 QTabBar::close-button { image: url(:/icons/close.png); subcontrol-position: right; }
 QTabBar::close-button:hover { background: #45494E; border-radius: 2px; }
 #sourceNotice { background: #3A321C; }
 #breakpointList { background: #27282C; border: 1px solid #45494A; }
 #breakpoints { background: #27282C; border: none; }
-QTabWidget #breakpointButton { padding: 3px 8px; margin-bottom: 3px; }
+#breakpointButton, #sourceWindow { padding: 0 7px; background: #202124; }
+#breakpointButton:hover, #sourceWindow:hover { background: #3B3E43; }
 #sourceNotice QLabel { color: #FFD866; }
 QTabBar::tab:selected { background: #2B2D30; color: #E0E0E0; border-top: 2px solid #4FA3E0; }
+#sourceFiles QTabBar::tab { padding: 0 3px 0 6px; }
+QTabBar[inactive="true"]::tab:selected { border-top-color: #6B6E73; }
