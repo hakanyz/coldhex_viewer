@@ -271,10 +271,42 @@ bool PollingWorker::readCpuState(bool reportReset)
             return false;
         }
         if (place.value) {
-            emit cpuHeldAt(*place.value);
+            return reportPlace(*place.value);
         }
     }
     return true;
+}
+
+bool PollingWorker::reportPlace(quint32 address)
+{
+    emit cpuHeldAt(address);
+    return readRegisters();
+}
+
+bool PollingWorker::readRegisters()
+{
+    if (m_registers == Registers::None) {
+        return true;
+    }
+    const CpuControl::AllRegisters registers
+        = m_cpu->readRegisters(m_registers == Registers::All);
+    if (handleLinkLoss(registers.status)) {
+        return false;
+    }
+    if (registers.values) {
+        emit registersRead(*registers.values);
+    }
+    return true;
+}
+
+void PollingWorker::setRegisters(Registers wanted)
+{
+    const bool isMore = wanted > m_registers;
+    m_registers = wanted;
+    if (isMore && m_state == State::Connected && !m_stepper
+        && (m_cpuState == CpuState::Paused || m_cpuState == CpuState::Stopped)) {
+        readRegisters();
+    }
 }
 
 void PollingWorker::setCpuState(CpuState state)
@@ -342,7 +374,7 @@ void PollingWorker::continueStep()
     }
     if (place.value) {
         setCpuState(CpuState::Paused);
-        emit cpuHeldAt(*place.value);
+        reportPlace(*place.value);
     } else {
         readCpuState(false); // it runs after a reset
     }

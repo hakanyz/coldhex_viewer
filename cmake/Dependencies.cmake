@@ -36,9 +36,22 @@ FetchContent_Declare(libusb
     GIT_TAG c8477c10ac2ac6b1718d4d498e102b9f18b776f5 # 1.0.30
 )
 
-FetchContent_MakeAvailable(libdwarf hidapi libusb)
+# Capstone: turns machine code into assembly. Only ARM is needed.
+set(CAPSTONE_ARCHITECTURE_DEFAULT OFF CACHE BOOL "" FORCE)
+set(CAPSTONE_ARM_SUPPORT ON CACHE BOOL "" FORCE)
+set(CAPSTONE_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(CAPSTONE_BUILD_CSTOOL OFF CACHE BOOL "" FORCE)
+set(CAPSTONE_INSTALL OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(capstone
+    GIT_REPOSITORY https://github.com/capstone-engine/capstone.git
+    GIT_TAG 022575848782a4801fd150fdbc927effcbca0864 # 5.0.9
+)
+
+FetchContent_MakeAvailable(libdwarf hidapi libusb capstone)
+
+target_compile_options(capstone PRIVATE -w) # hundreds of warnings
 
 # Build only what the application links; skip unused targets and install rules.
-foreach(dependency IN ITEMS libdwarf hidapi libusb)
+foreach(dependency IN ITEMS libdwarf hidapi libusb capstone)
     set_property(DIRECTORY "${${dependency}_SOURCE_DIR}" PROPERTY EXCLUDE_FROM_ALL ON)
 endforeach()

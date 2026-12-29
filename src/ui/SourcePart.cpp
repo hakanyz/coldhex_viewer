@@ -60,6 +60,15 @@ SourcePage::SourcePage(const QString &recordedPath, QWidget *parent)
     updateNotice();
 }
 
+std::optional<QString> SourcePage::read(const QString &path)
+{
+    QFile file(path);
+    if (path.isEmpty() || file.size() > MaxFileSize || !file.open(QIODevice::ReadOnly)) {
+        return std::nullopt;
+    }
+    return decoded(file.readAll());
+}
+
 void SourcePage::load(const SourceFinder &finder, const QDateTime &programTime)
 {
     const QString path = finder.find(m_recordedPath);
@@ -67,10 +76,9 @@ void SourcePage::load(const SourceFinder &finder, const QDateTime &programTime)
     if (path.isEmpty() || path != m_path || info.lastModified() != m_time) {
         m_path = path;
         m_time = path.isEmpty() ? QDateTime() : info.lastModified();
-        QFile file(path);
-        m_isReadable = !path.isEmpty() && info.size() <= MaxFileSize
-            && file.open(QIODevice::ReadOnly);
-        m_code->setCode(m_isReadable ? decoded(file.readAll()) : QString());
+        const std::optional<QString> code = read(path);
+        m_isReadable = code.has_value();
+        m_code->setCode(code.value_or(QString()));
     }
     m_isNewer = m_isReadable && programTime.isValid()
         && programTime.secsTo(m_time) > TimeTolerance;
@@ -112,6 +120,10 @@ SourcePart::SourcePart(QWidget *parent)
     m_files->setDocumentMode(true);
     m_files->tabBar()->setDrawBase(false);
     connect(m_files, &QTabWidget::tabCloseRequested, this, [this](int index) {
+        if (!pageAt(index)) {
+            emit assemblyClosed();
+            return;
+        }
         delete m_files->widget(index);
         if (m_files->count() == 0) {
             m_searchBar->hide();
@@ -122,14 +134,18 @@ SourcePart::SourcePart(QWidget *parent)
         if (SourcePage *page = pageAt(index)) {
             emit currentPageChanged(page);
             searchText(); // the marks belong to the current file
+        } else {
+            m_searchBar->hide(); // it only searches in files
         }
     });
     connect(m_files, &QTabWidget::tabBarClicked, this, &SourcePart::clicked);
     QTabBar *bar = m_files->tabBar();
     bar->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(bar, &QWidget::customContextMenuRequested, this, [this, bar](const QPoint &position) {
-        if (const SourcePage *page = pageAt(bar->tabAt(position))) {
-            emit menuRequested(page->recordedPath(), bar->mapToGlobal(position));
+        if (const int index = bar->tabAt(position); index >= 0) {
+            const SourcePage *page = pageAt(index);
+            emit menuRequested(page ? page->recordedPath() : QString(),
+                               bar->mapToGlobal(position));
         }
     });
     createSearchBar();
@@ -148,7 +164,9 @@ std::vector<SourcePage *> SourcePart::pages() const
 {
     std::vector<SourcePage *> result;
     for (int i = 0; i < m_files->count(); ++i) {
-        result.push_back(pageAt(i));
+        if (SourcePage *page = pageAt(i)) {
+            result.push_back(page);
+        }
     }
     return result;
 }
@@ -160,9 +178,9 @@ SourcePage *SourcePart::currentPage() const
 
 SourcePage *SourcePart::find(const QString &recordedPath) const
 {
-    for (int i = 0; i < m_files->count(); ++i) {
-        if (pageAt(i)->recordedPath() == recordedPath) {
-            return pageAt(i);
+    for (SourcePage *page : pages()) {
+        if (page->recordedPath() == recordedPath) {
+            return page;
         }
     }
     return nullptr;
@@ -177,6 +195,37 @@ void SourcePart::add(SourcePage *page)
 void SourcePart::show(SourcePage *page)
 {
     m_files->setCurrentWidget(page);
+}
+
+QWidget *SourcePart::assembly() const
+{
+    for (int i = 0; i < m_files->count(); ++i) {
+        if (!pageAt(i)) {
+            return m_files->widget(i);
+        }
+    }
+    return nullptr;
+}
+
+void SourcePart::addAssembly(QWidget *view)
+{
+    m_files->setTabToolTip(m_files->addTab(view, tr("Assembly")),
+                           tr("The machine code of the program"));
+}
+
+void SourcePart::removeAssembly()
+{
+    m_files->removeTab(m_files->indexOf(assembly()));
+}
+
+void SourcePart::showAssembly()
+{
+    m_files->setCurrentWidget(assembly());
+}
+
+bool SourcePart::isAssemblyInFront() const
+{
+    return m_files->count() > 0 && !currentPage();
 }
 
 void SourcePart::setInactive(bool inactive)

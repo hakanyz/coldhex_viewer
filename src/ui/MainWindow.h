@@ -25,6 +25,7 @@ class QToolButton;
 class QTreeView;
 class RegisterModel;
 class SourceFileModel;
+class CpuRegisterModel;
 class SourcePanel;
 class SymbolListModel;
 class WatchTreeModel;
@@ -61,6 +62,9 @@ private:
     void createSettingsDock();
     void createConsoleDock();
     void createFilePage();
+    void createCpuPage();
+    void showCpuPage(bool shown);
+    void updateWantedRegisters();
     void createCentralArea();
     void startWorker();
 
@@ -157,6 +161,7 @@ private:
     RegisterModel *m_registerModel = nullptr;
     QSortFilterProxyModel *m_registerFilter = nullptr;
     SourceFileModel *m_fileModel = nullptr;
+    CpuRegisterModel *m_cpuModel = nullptr;
     QSortFilterProxyModel *m_fileFilter = nullptr;
     WatchTreeModel *m_watchModel = nullptr;
     BreakpointModel *m_breakpointModel = nullptr;
@@ -195,6 +200,8 @@ private:
     WatchView *m_watchView = nullptr;
     PlotPanel *m_plotPanel = nullptr;
     SourcePanel *m_sourcePanel = nullptr;
+    QWidget *m_cpuPage = nullptr; // a tab only while the machine code is shown
+    QTreeView *m_cpuView = nullptr;
     QSplitter *m_sourceSplitter = nullptr; // source and watch list
     QSplitter *m_splitter = nullptr; // these two and plot
     QByteArray m_splitterState;

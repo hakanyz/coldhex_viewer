@@ -3,6 +3,7 @@
 
 #include "core/IProbe.h"
 
+#include <array>
 #include <optional>
 #include <span>
 #include <vector>
@@ -12,6 +13,17 @@ enum class CpuState {
     Running,
     Paused,  // starting goes on from here
     Stopped, // after a reset, before the first instruction
+};
+
+struct CpuRegisters
+{
+    std::array<std::uint32_t, 16> general{}; // SP, LR and PC are 13 to 15
+    std::uint32_t status = 0;                // xPSR
+    std::uint32_t mainStack = 0;
+    std::uint32_t processStack = 0;
+    std::uint32_t special = 0; // see dcrsr::Special
+    // S0 to S31, then FPSCR. Empty if they were not read, or do not exist.
+    std::vector<std::uint32_t> floats{};
 };
 
 // Starts, pauses and stops the processor of the target. The state is always
@@ -59,6 +71,12 @@ public:
     Address programCounter();
     // Another register, with its number for DCRSR.
     Address readRegister(std::uint32_t number);
+    struct AllRegisters
+    {
+        ProbeStatus status = ProbeStatus::Ok;
+        std::optional<CpuRegisters> values{}; // empty if the processor runs
+    };
+    AllRegisters readRegisters(bool withFloats);
 
     // Executes the instruction at `from`, where the processor stands, and returns
     // the next one. Interrupts have to wait until finishSteps(), otherwise the

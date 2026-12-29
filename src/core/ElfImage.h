@@ -2,6 +2,7 @@
 #define COLDHEX_CORE_ELFIMAGE_H
 
 #include "core/Memory.h"
+#include "core/Types.h"
 
 #include <istream>
 
@@ -32,14 +33,24 @@ public:
     // All sections with their initial content.
     const std::vector<MemoryRegion> &regions() const { return m_regions; }
 
+    // Empty if the file has no symbol table, or a damaged one.
+    const std::vector<CodeSymbol> &codeSymbols() const { return m_codeSymbols; }
+
 private:
     // Fills Section::loadAddress from the program headers.
     bool readLoadAddresses(std::istream &stream, std::uint32_t tableOffset,
                            std::uint16_t entryCount);
     bool readContent(std::istream &stream);
+    struct Table
+    {
+        std::uint32_t offset = 0;
+        std::uint32_t size = 0;
+    };
+    void readSymbols(std::istream &stream, Table symbols, Table names);
 
     std::vector<Section> m_sections;
     std::vector<MemoryRegion> m_regions;
+    std::vector<CodeSymbol> m_codeSymbols;
 };
 
 #endif // COLDHEX_CORE_ELFIMAGE_H

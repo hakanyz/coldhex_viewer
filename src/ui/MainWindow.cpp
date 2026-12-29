@@ -7,6 +7,7 @@
 #include "ui/ChipListModel.h"
 #include "ui/PlotPanel.h"
 #include "ui/RegisterModel.h"
+#include "ui/CpuRegisterModel.h"
 #include "ui/SourceFileModel.h"
 #include "ui/SourcePanel.h"
 #include "ui/SymbolListModel.h"
@@ -140,6 +141,7 @@ MainWindow::MainWindow(QWidget *parent)
     , m_registerModel(new RegisterModel(this))
     , m_registerFilter(new QSortFilterProxyModel(this))
     , m_fileModel(new SourceFileModel(this))
+    , m_cpuModel(new CpuRegisterModel(this))
     , m_fileFilter(new QSortFilterProxyModel(this))
     , m_watchModel(new WatchTreeModel(this))
     , m_breakpointModel(new BreakpointModel(this))
@@ -643,10 +645,12 @@ void MainWindow::createSettingsDock()
     m_tabs = new QTabWidget;
     m_tabs->addTab(variablesPage, tr("Variables"));
     createFilePage();
+    createCpuPage();
     connect(m_tabs, &QTabWidget::currentChanged, this, [this] {
         const QTreeView *view
             = m_tabs->currentWidget() == m_registerPage ? m_registerView : m_symbolView;
         m_addAction->setEnabled(m_tabs->currentWidget() != m_filePage
+                                && m_tabs->currentWidget() != m_cpuPage
                                 && view->selectionModel()->hasSelection());
     });
 
@@ -696,6 +700,44 @@ void MainWindow::createFilePage()
     auto *layout = new QVBoxLayout(m_filePage);
     layout->addWidget(filter);
     layout->addWidget(m_fileView);
+}
+
+void MainWindow::createCpuPage()
+{
+    m_cpuView = new QTreeView;
+    m_cpuView->setObjectName(QStringLiteral("cpuRegisters"));
+    m_cpuView->setModel(m_cpuModel);
+    m_cpuView->setUniformRowHeights(true);
+    m_cpuView->setAlternatingRowColors(true);
+    m_cpuView->header()->resizeSection(CpuRegisterModel::NameColumn, 88);
+    m_cpuView->header()->resizeSection(CpuRegisterModel::ValueColumn, 84);
+    connect(m_cpuView, &QTreeView::expanded, this, &MainWindow::updateWantedRegisters);
+    connect(m_cpuView, &QTreeView::collapsed, this, &MainWindow::updateWantedRegisters);
+    m_cpuPage = new QWidget(this);
+    m_cpuPage->hide();
+    auto *layout = new QVBoxLayout(m_cpuPage);
+    layout->addWidget(m_cpuView);
+}
+
+void MainWindow::showCpuPage(bool shown)
+{
+    if (shown) {
+        m_tabs->setCurrentIndex(m_tabs->addTab(m_cpuPage, tr("CPU")));
+    } else if (const int index = m_tabs->indexOf(m_cpuPage); index >= 0) {
+        m_tabs->removeTab(index);
+    }
+    updateWantedRegisters();
+}
+
+void MainWindow::updateWantedRegisters()
+{
+    using Registers = PollingWorker::Registers;
+    const Registers wanted = m_tabs->indexOf(m_cpuPage) < 0 ? Registers::None
+        : m_cpuView->isExpanded(m_cpuModel->floatGroup())   ? Registers::All
+                                                            : Registers::WithoutFloats;
+    QMetaObject::invokeMethod(m_worker, [worker = m_worker, wanted] {
+        worker->setRegisters(wanted);
+    });
 }
 
 void MainWindow::createConsoleDock()
@@ -769,6 +811,7 @@ void MainWindow::createCentralArea()
     m_sourcePanel = new SourcePanel(*m_breakpointModel);
     m_sourcePanel->setObjectName(QStringLiteral("sourcePanel"));
     m_sourcePanel->hide();
+    connect(m_sourcePanel, &SourcePanel::assemblyShown, this, &MainWindow::showCpuPage);
     connect(m_sourcePanel, &SourcePanel::ownWindowRequested, this, &MainWindow::setSourceWindow);
     connect(m_sourcePanel, &SourcePanel::breakpointClicked, this, &MainWindow::toggleBreakpoint);
     connect(m_sourcePanel, &SourcePanel::breakpointSwitchRequested, this,
@@ -820,6 +863,7 @@ void MainWindow::startWorker()
     connect(m_worker, &PollingWorker::linkLost, this, &MainWindow::showLinkLoss);
     connect(m_worker, &PollingWorker::cpuStateChanged, this, &MainWindow::showCpuState);
     connect(m_worker, &PollingWorker::cpuHeldAt, this, &MainWindow::showPlace);
+    connect(m_worker, &PollingWorker::registersRead, m_cpuModel, &CpuRegisterModel::setRegisters);
     connect(m_worker, &PollingWorker::breakpointCapacityFound, this, [this](int count) {
         m_breakpointCapacity = count;
         m_sourcePanel->setBreakpointCapacity(count);
@@ -900,6 +944,8 @@ void MainWindow::showSymbols(const std::shared_ptr<const ElfSymbols> &symbols, b
         m_sourcePanel->reload();
     }
     m_symbols = symbols;
+    m_sourcePanel->setSymbols(symbols);
+    m_cpuModel->setSymbols(symbols);
     m_fileModel->setFiles(symbols->sourceFiles(), symbols->functions());
     const bool hadBreakpoints = m_breakpointModel->onCount() > 0;
     if (const int removed = m_breakpointModel->setSymbols(symbols); removed > 0) {
@@ -1331,6 +1377,11 @@ void MainWindow::holdCpu(CpuState wanted)
 
 void MainWindow::stepCpu(StepKind kind)
 {
+    if (m_sourcePanel->isAssemblyActive()) {
+        kind = kind == StepKind::Over ? StepKind::OverInstruction
+            : kind == StepKind::Into  ? StepKind::IntoInstruction
+                                      : kind;
+    }
     // Asked, too, because the program runs for a moment.
     askToHold(tr("Step"), [this, kind] {
         if (m_symbols) {
@@ -1510,6 +1561,11 @@ void MainWindow::showCpuState(CpuState state)
     if (state != CpuState::Paused) {
         m_sourcePanel->clearHeldLine();
     }
+    if (state == CpuState::Unknown) {
+        m_cpuModel->clear();
+    } else if (state == CpuState::Running) {
+        m_cpuModel->setCurrent(false);
+    }
     m_startAction->setText(state == CpuState::Paused ? tr("Resume") : tr("Start"));
     m_startAction->setToolTip(state == CpuState::Paused
                                   ? tr("Go on where the program was paused")
@@ -1519,6 +1575,9 @@ void MainWindow::showCpuState(CpuState state)
 
 void MainWindow::showPlace(quint32 address)
 {
+    if (m_cpuState == CpuState::Paused || m_cpuState == CpuState::Stopped) {
+        m_sourcePanel->showHeldAddress(address);
+    }
     // At the beginning there is only the startup code.
     if (m_cpuState != CpuState::Paused) {
         return;
@@ -1550,6 +1609,7 @@ void MainWindow::showPlace(quint32 address)
     if (line > 0) {
         // Only the user opens the panel: a layout that changes by itself disturbs.
         m_sourcePanel->showHeldLine(path, line);
+        m_sourcePanel->showHeldAddress(address);
     }
 }
 

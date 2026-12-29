@@ -28,6 +28,7 @@ public:
     static constexpr std::uint16_t CallSupervisor = 0xDF00;
     bool isReady = false;
     int breakpointCount = 6;
+    bool hasFloats = false; // S0 is 0, S1 is 1, ...
     bool isBroken = false; // the link
 
     std::uint32_t pc() const { return m_registers[15]; }

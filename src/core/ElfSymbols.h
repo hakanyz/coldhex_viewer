@@ -39,7 +39,7 @@ public:
     ElfSymbols(std::vector<TypeInfo> types, std::vector<Variable> variables,
                std::vector<std::string> sourceFiles, std::vector<LineRow> rows,
                std::vector<MemoryRegion> regions, std::vector<Function> functions = {},
-               std::vector<FrameRow> frames = {});
+               std::vector<FrameRow> frames = {}, std::vector<CodeSymbol> codeSymbols = {});
 
     // The same program with the registers of its chip, as "PERIPHERAL.REGISTER".
     ElfSymbols withRegisters(const std::vector<Peripheral> &peripherals) const;
@@ -86,6 +86,15 @@ public:
     // Only for functions with such information.
     bool isFunctionStart(std::uint32_t address) const;
 
+    // Sorted by address.
+    const std::vector<CodeSymbol> &codeSymbols() const { return m_codeSymbols; }
+    // The function that contains the address, or nullptr.
+    const CodeSymbol *functionAt(std::uint32_t address) const;
+    // The variable that contains the address, or nullptr.
+    const Variable *variableAt(std::uint32_t address) const;
+    // The 16-bit word there, if the program has content at this address.
+    std::optional<std::uint32_t> contentAt(std::uint32_t address) const;
+
     // All places for breakpoints, sorted by file, line and address.
     const std::vector<LineMapping> &breakpointPlaces() const { return m_breakpoints; }
 
@@ -107,6 +116,8 @@ private:
     std::vector<MemoryRegion> m_regions;
     std::vector<Function> m_functions;
     std::vector<FrameRow> m_frames; // by address
+    std::vector<CodeSymbol> m_codeSymbols;
+    std::vector<std::size_t> m_variablesByAddress;
 };
 
 #endif // COLDHEX_CORE_ELFSYMBOLS_H

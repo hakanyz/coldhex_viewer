@@ -3,6 +3,7 @@
 #include "core/CortexMRegisters.h"
 
 #include <algorithm>
+#include <bit>
 
 using namespace cortexm;
 
@@ -159,6 +160,8 @@ ProbeStatus FakeCpu::readMem32(std::uint32_t address, std::span<std::uint32_t> w
             word = dhcsr::SRegRdy | dhcsr::CDebugEn | (m_isHalted ? dhcsr::SHalt : 0);
         } else if (address == dcrsr::DataAddress) {
             word = m_registerData;
+        } else if (address == mvfr0::Address) {
+            word = hasFloats ? 0x10110021 : 0;
         } else if (address == demcr::Address) {
             word = m_demcr;
         } else if (address == fpb::CtrlAddress) {
@@ -195,8 +198,11 @@ ProbeStatus FakeCpu::writeMem32(std::uint32_t address, std::uint32_t value)
         }
     } else if (address == dcrsr::Address) {
         m_registerData = value < 16 ? m_registers[value]
-            : value == dcrsr::ProgramStatus ? m_exception
-                                            : 0;
+            : value == dcrsr::ProgramStatus    ? m_exception
+            : value == dcrsr::MainStackPointer ? m_registers[13]
+            : value >= dcrsr::FirstFloat
+            ? std::bit_cast<std::uint32_t>(static_cast<float>(value - dcrsr::FirstFloat))
+            : 0;
     } else if (address == demcr::Address) {
         m_demcr = value;
     } else if (address == fpb::CtrlAddress) {

@@ -1,14 +1,18 @@
 #ifndef COLDHEX_UI_SOURCEPANEL_H
 #define COLDHEX_UI_SOURCEPANEL_H
 
+#include "core/ElfSymbols.h"
 #include "ui/SourceFinder.h"
 
 #include <QGroupBox>
 #include <QJsonObject>
 
+#include <memory>
 #include <optional>
 #include <vector>
 
+class AssemblyModel;
+class AssemblyView;
 class BreakpointList;
 class BreakpointModel;
 class QLabel;
@@ -33,8 +37,9 @@ public:
     // How many the target can have at once; nothing if it is not known.
     void setBreakpointCapacity(std::optional<int> count);
 
-    // Closes all files.
+    // Closes everything.
     void setProgram(const QString &programPath);
+    void setSymbols(const std::shared_ptr<const ElfSymbols> &symbols);
     // The program was built again, so the files may be different.
     void reload();
 
@@ -43,6 +48,8 @@ public:
     void openFile(const QString &recordedPath, int line = 0);
     // Where the program stands. Opens the file, if possible where it is open.
     void showHeldLine(const QString &recordedPath, int line);
+    // The same in the machine code.
+    void showHeldAddress(quint32 address);
     void clearHeldLine();
     // After looking at something else, or while the panel was hidden.
     void returnToHeldLine();
@@ -52,7 +59,13 @@ public:
     void restoreState(const QJsonObject &state);
     void setOwnWindow(bool ownWindow);
 
+    // Whether the user looks at the machine code, so that a step is one
+    // instruction.
+    bool isAssemblyActive() const;
+
 signals:
+    // The machine code was opened or closed.
+    void assemblyShown(bool shown);
     void fileShown(const QString &recordedPath);
     // The user clicked beside a line where a breakpoint can be or is.
     void breakpointClicked(const QString &recordedPath, int line);
@@ -82,6 +95,14 @@ private:
     void split(SourcePart *part, const QString &recordedPath, Qt::Orientation direction);
     // The files go to the part beside it.
     void closeSplit(SourcePart *part);
+    // There is only one machine code, so it moves to the new part.
+    void splitAssembly(SourcePart *part, Qt::Orientation direction);
+    SourcePart *addPartBeside(SourcePart *part, Qt::Orientation direction);
+    void showAssembly(bool shown);
+    SourcePart *partWithAssembly() const; // nullptr if it is closed
+    // Where the program stands, or the line in the current file.
+    void findPlaceInAssembly();
+    QStringList readSource(const QString &recordedPath) const;
     void showMenu(SourcePart *part, const QString &recordedPath, const QPoint &globalPosition);
 
     SourcePage *open(SourcePart *part, const QString &recordedPath);
@@ -99,6 +120,7 @@ private:
     std::optional<int> m_breakpointCapacity;
     QWidget *m_controls = nullptr; // buttons in the line of the title
     QToolButton *m_breakpointButton = nullptr;
+    QToolButton *m_assemblyButton = nullptr;
     QToolButton *m_windowButton = nullptr;
     BreakpointList *m_breakpointList = nullptr;
     SourceFinder m_finder;
@@ -108,6 +130,9 @@ private:
     QSplitter *m_rows = nullptr; // of splitters with the parts of a row
     SourcePart *m_active = nullptr; // the part used last, never nullptr
     QLabel *m_empty = nullptr;
+    std::shared_ptr<const ElfSymbols> m_symbols;
+    AssemblyModel *m_assemblyModel = nullptr;
+    AssemblyView *m_assembly = nullptr; // in a part, or hidden
 };
 
 #endif // COLDHEX_UI_SOURCEPANEL_H

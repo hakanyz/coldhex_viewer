@@ -44,6 +44,8 @@ QPushButton:pressed { background: #2F4F73; }
 
 QTreeView { background: #1A1A1C; alternate-background-color: #222326; border: 1px solid #3C3F41; outline: none; }
 QTreeView::item { height: 25px; }
+#cpuRegisters::item { height: 20px; }
+QListView#assembly { background: #18191B; border: 1px solid #35373B; outline: none; }
 QTreeView::indicator, QCheckBox::indicator { width: 13px; height: 13px; border: 1px solid #6B6E73; border-radius: 2px; background: #2B2D30; }
 QTreeView::indicator:hover, QCheckBox::indicator:hover { border-color: #C8CACE; }
 QTreeView::indicator:checked, QCheckBox::indicator:checked { border-color: #C8CACE; image: url(:/icons/check.png); }
@@ -74,8 +76,8 @@ QTabBar::close-button:hover { background: #45494E; border-radius: 2px; }
 #sourceNotice { background: #3A321C; }
 #breakpointList { background: #27282C; border: 1px solid #45494A; }
 #breakpoints { background: #27282C; border: none; }
-#breakpointButton, #sourceWindow { padding: 0 7px; background: #202124; }
-#breakpointButton:hover, #sourceWindow:hover { background: #3B3E43; }
+#breakpointButton, #assemblyButton, #sourceWindow { padding: 0 7px; background: #202124; }
+#breakpointButton:hover, #assemblyButton:hover, #sourceWindow:hover { background: #3B3E43; }
 #sourceNotice QLabel { color: #FFD866; }
 QTabBar::tab:selected { background: #2B2D30; color: #E0E0E0; border-top: 2px solid #4FA3E0; }
 #sourceFiles QTabBar::tab { padding: 0 3px 0 6px; }

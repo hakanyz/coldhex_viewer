@@ -14,7 +14,10 @@ constexpr std::uint8_t LittleEndian = 1;
 constexpr std::uint16_t TypeExecutable = 2;
 constexpr std::uint16_t MachineArm = 40;
 
+constexpr std::uint32_t TypeSymbolTable = 2;
 constexpr std::uint32_t TypeNoBits = 8;
+constexpr std::size_t SymbolSize = 16;
+constexpr std::uint8_t SymbolIsFunction = 2;
 constexpr std::uint32_t SegmentTypeLoad = 1;
 
 constexpr std::uint32_t FlagWrite = 0x1;
@@ -44,6 +47,7 @@ ElfImage::Status ElfImage::read(std::istream &stream)
 {
     m_sections.clear();
     m_regions.clear();
+    m_codeSymbols.clear();
 
     std::array<std::uint8_t, HeaderSize> header{};
     if (!readBytes(stream, header) || std::memcmp(header.data(), "\x7f" "ELF", 4) != 0) {
@@ -62,6 +66,8 @@ ElfImage::Status ElfImage::read(std::istream &stream)
     }
 
     // The table is at the end of the file, so a partly written file fails here.
+    std::vector<Table> tables; // of all sections
+    std::optional<std::pair<Table, std::uint32_t>> symbols; // and the section with their names
     stream.seekg(tableOffset);
     for (std::uint16_t i = 0; i < entryCount; ++i) {
         std::array<std::uint8_t, SectionHeaderSize> entry{};
@@ -70,6 +76,10 @@ ElfImage::Status ElfImage::read(std::istream &stream)
         }
         const std::uint32_t flags = get32(&entry[8]);
         const std::uint32_t size = get32(&entry[20]);
+        tables.push_back({get32(&entry[16]), size});
+        if (get32(&entry[4]) == TypeSymbolTable) {
+            symbols = {tables.back(), get32(&entry[24])};
+        }
         if ((flags & FlagAlloc) && size != 0) {
             m_sections.push_back({.address = get32(&entry[12]),
                                   .size = size,
@@ -85,7 +95,13 @@ ElfImage::Status ElfImage::read(std::istream &stream)
             || !readLoadAddresses(stream, get32(&header[28]), segmentCount))) {
         return Status::Truncated;
     }
-    return readContent(stream) ? Status::Ok : Status::Truncated;
+    if (!readContent(stream)) {
+        return Status::Truncated;
+    }
+    if (symbols && symbols->second < tables.size()) {
+        readSymbols(stream, symbols->first, tables[symbols->second]);
+    }
+    return Status::Ok;
 }
 
 bool ElfImage::readLoadAddresses(std::istream &stream, std::uint32_t tableOffset,
@@ -121,7 +137,8 @@ bool ElfImage::readContent(std::istream &stream)
 
     for (const Section &section : m_sections) {
         MemoryRegion region{.range = {section.address, section.size},
-                            .loadAddress = section.loadAddress};
+                            .loadAddress = section.loadAddress,
+                            .isExecutable = section.executable};
         if (section.hasContent) {
             // Checked first: a damaged size must not allocate gigabytes.
             if (std::uint64_t{section.fileOffset} + section.size > fileSize) {
@@ -137,6 +154,45 @@ bool ElfImage::readContent(std::istream &stream)
         m_regions.push_back(std::move(region));
     }
     return true;
+}
+
+void ElfImage::readSymbols(std::istream &stream, Table symbols, Table names)
+{
+    stream.clear();
+    stream.seekg(0, std::ios::end);
+    const auto fileSize = static_cast<std::uint64_t>(stream.tellg());
+    const auto load = [&](Table table) {
+        std::vector<char> bytes;
+        if (std::uint64_t{table.offset} + table.size <= fileSize) {
+            bytes.resize(table.size);
+            stream.seekg(table.offset);
+            stream.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        }
+        return bytes;
+    };
+    const std::vector<char> entries = load(symbols);
+    std::vector<char> texts = load(names);
+    texts.push_back(0); // the last one always ends
+    for (std::size_t i = 0; i + SymbolSize <= entries.size(); i += SymbolSize) {
+        const auto *entry = reinterpret_cast<const std::uint8_t *>(&entries[i]);
+        const std::uint32_t nameOffset = get32(entry);
+        // Bit 0 tells that a function is Thumb code.
+        const std::uint32_t address = get32(entry + 4) & ~1u;
+        const Section *section = sectionAt(address);
+        if (nameOffset >= texts.size() || !section || !section->executable) {
+            continue;
+        }
+        const std::string_view name = &texts[nameOffset];
+        // The compiler marks what is code and data, for example "$d" or "$d.12".
+        if (name.starts_with("$t")) {
+            m_codeSymbols.push_back({address, CodeSymbol::Kind::Code});
+        } else if (name.starts_with("$d")) {
+            m_codeSymbols.push_back({address, CodeSymbol::Kind::Data});
+        } else if ((entry[12] & 0xF) == SymbolIsFunction && !name.empty()) {
+            m_codeSymbols.push_back({address, CodeSymbol::Kind::Function, std::string(name),
+                                     get32(entry + 8)});
+        }
+    }
 }
 
 const ElfImage::Section *ElfImage::sectionAt(std::uint32_t address) const

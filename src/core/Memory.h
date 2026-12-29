@@ -25,6 +25,7 @@ struct MemoryRegion
     // Where the content is programmed. Differs from `range` for variables: their
     // initial values are in Flash and copied to RAM at startup.
     std::optional<std::uint32_t> loadAddress{};
+    bool isExecutable = false;
 };
 
 // The result of reading one range from the target.
