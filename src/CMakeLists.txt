@@ -81,6 +81,8 @@ add_library(coldhex_ui STATIC
     ui/SourceFinder.h
     ui/SourcePanel.cpp
     ui/SourcePanel.h
+    ui/SourcePart.cpp
+    ui/SourcePart.h
     ui/SymbolListModel.cpp
     ui/SymbolListModel.h
     ui/Theme.cpp
