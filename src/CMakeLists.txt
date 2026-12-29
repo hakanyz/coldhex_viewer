@@ -7,6 +7,8 @@ add_library(coldhex_core STATIC
     core/CortexMRegisters.h
     core/CpuControl.cpp
     core/CpuControl.h
+    core/CpuStepper.cpp
+    core/CpuStepper.h
     core/DapLink.cpp
     core/DapLink.h
     core/ElfImage.cpp

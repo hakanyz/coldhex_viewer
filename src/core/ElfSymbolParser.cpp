@@ -144,6 +144,7 @@ private:
     std::uint32_t byteSize(Dwarf_Die die) const;
 
     void readLines(Dwarf_Die unit);
+    void readFrames();
     std::uint32_t fileIndex(Dwarf_Line line);
 
     const ElfImage &m_image;
@@ -171,6 +172,7 @@ private:
     std::vector<std::string> m_files;
     std::map<std::string, std::uint32_t> m_fileIndexes;
     std::vector<LineRow> m_rows;
+    std::vector<FrameRow> m_frames;
 };
 
 DwarfReader::DwarfReader(int descriptor, const ElfImage &image)
@@ -229,9 +231,15 @@ std::shared_ptr<const ElfSymbols> DwarfReader::read()
     if (!hasUnits) {
         return nullptr;
     }
+    try {
+        readFrames();
+    } catch (const DwarfFailure &) {
+        m_frames.clear(); // only needed to leave a function
+    }
     return std::make_shared<const ElfSymbols>(std::move(m_types), std::move(m_variables),
                                               std::move(m_files), std::move(m_rows),
-                                              m_image.regions(), std::move(m_functions));
+                                              m_image.regions(), std::move(m_functions),
+                                              std::move(m_frames));
 }
 
 void DwarfReader::readFunction(Dwarf_Die die, const Scope &scope)
@@ -890,6 +898,89 @@ void DwarfReader::readLines(Dwarf_Die unit)
             row.isStatement = isStatement;
         }
         m_rows.push_back(row);
+    }
+}
+
+void DwarfReader::readFrames()
+{
+    constexpr Dwarf_Half LinkRegister = 14;
+    Dwarf_Error error = nullptr;
+    Dwarf_Cie *cies = nullptr;
+    Dwarf_Fde *fdes = nullptr;
+    Dwarf_Signed cieCount = 0;
+    Dwarf_Signed fdeCount = 0;
+    if (!check(dwarf_get_fde_list(m_debug, &cies, &cieCount, &fdes, &fdeCount, &error), error)) {
+        return;
+    }
+    const auto release = [&](void *) {
+        dwarf_dealloc_fde_cie_list(m_debug, cies, cieCount, fdes, fdeCount);
+    };
+    const std::unique_ptr<void, decltype(release)> list(fdes, release);
+
+    struct Rule
+    {
+        bool isOffset = false;
+        Dwarf_Unsigned hasOffset = 0;
+        Dwarf_Unsigned reg = 0;
+        Dwarf_Signed offset = 0;
+        Dwarf_Addr row = 0;
+        Dwarf_Bool hasMore = false;
+        Dwarf_Addr next = 0;
+    };
+    for (Dwarf_Signed i = 0; i < fdeCount; ++i) {
+        Dwarf_Addr begin = 0;
+        Dwarf_Unsigned size = 0;
+        Dwarf_Unsigned byteCount = 0;
+        Dwarf_Small *bytes = nullptr;
+        Dwarf_Off offset = 0;
+        Dwarf_Signed cie = 0;
+        check(dwarf_get_fde_range(fdes[i], &begin, &size, &bytes, &byteCount, &offset, &cie,
+                                  &offset, &error),
+              error);
+        const ElfImage::Section *section = m_image.sectionAt(static_cast<std::uint32_t>(begin));
+        if (!section || !section->executable || size == 0) {
+            continue; // discarded by the linker
+        }
+        const auto ruleOf = [&](Dwarf_Half column, Dwarf_Addr address) {
+            Rule rule;
+            Dwarf_Small type = 0;
+            Dwarf_Block block{};
+            const int result = column == DW_FRAME_CFA_COL3
+                ? dwarf_get_fde_info_for_cfa_reg3_c(fdes[i], address, &type, &rule.hasOffset,
+                                                    &rule.reg, &rule.offset, &block, &rule.row,
+                                                    &rule.hasMore, &rule.next, &error)
+                : dwarf_get_fde_info_for_reg3_c(fdes[i], column, address, &type, &rule.hasOffset,
+                                                &rule.reg, &rule.offset, &block, &rule.row,
+                                                &rule.hasMore, &rule.next, &error);
+            check(result, error);
+            rule.isOffset = type == DW_EXPR_OFFSET;
+            return rule;
+        };
+        const Dwarf_Addr end = begin + size;
+        for (Dwarf_Addr address = begin; address < end;) {
+            const Rule base = ruleOf(DW_FRAME_CFA_COL3, address);
+            const Rule link = ruleOf(LinkRegister, address);
+            FrameRow row{.address = static_cast<std::uint32_t>(address),
+                         .startsFunction = address == begin,
+                         .baseRegister = static_cast<std::uint32_t>(base.reg),
+                         .baseOffset = static_cast<std::int32_t>(base.offset)};
+            // Saved relative to the base, or not saved yet. Anything else, such
+            // as an expression, is only in hand written code.
+            if (link.isOffset && link.hasOffset) {
+                row.returnOffset = static_cast<std::int32_t>(link.offset);
+            }
+            const bool isInRegister = link.isOffset && !link.hasOffset
+                && (link.reg == LinkRegister || link.reg == DW_FRAME_SAME_VAL
+                    || link.reg == DW_FRAME_UNDEFINED_VAL);
+            row.isKnown = base.isOffset && base.reg < 16 && (row.returnOffset || isInRegister);
+            m_frames.push_back(row);
+            // The next row of the table, whichever of both changes.
+            if (!base.hasMore || base.next <= address) {
+                break;
+            }
+            address = base.next;
+        }
+        m_frames.push_back({.address = static_cast<std::uint32_t>(end)});
     }
 }
 

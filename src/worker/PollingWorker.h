@@ -2,6 +2,7 @@
 #define COLDHEX_WORKER_POLLINGWORKER_H
 
 #include "core/CpuControl.h"
+#include "core/CpuStepper.h"
 #include "core/Memory.h"
 #include "core/ProbeList.h"
 #include "core/ValueFormat.h"
@@ -71,6 +72,10 @@ public slots:
     void startCpu();
     void pauseCpu();
     void stopCpu();
+    // One step of a processor that is held. If it takes long, for example in a
+    // called function, the state is Running meanwhile. Ends with cpuHeldAt(), or
+    // with another call that affects the processor.
+    void stepCpu(StepKind kind, const std::shared_ptr<const ElfSymbols> &symbols);
     // Replaces all breakpoints. They are removed before leaving the target, and
     // also after a lost connection.
     void setBreakpoints(const std::vector<quint32> &addresses);
@@ -100,6 +105,8 @@ signals:
     void cpuHeldAt(quint32 address);
     // The target did not reach this state. `status` is Ok if it did not react.
     void cpuFailed(CpuState wanted, ProbeStatus status);
+    // The step is over, but not where it should be. Then comes cpuHeldAt().
+    void stepFailed(CpuStepper::State reason);
     // After every connect, before the state of the processor. 0 if the target has no
     // breakpoints.
     void breakpointCapacityFound(int count);
@@ -135,12 +142,17 @@ private:
     bool readCpuState(bool reportReset);
     bool readBreakpointCapacity(); // the same
     void setCpuState(CpuState state);
+    void continueStep();
+    void cancelStep();
     void finishCpuAction(CpuState wanted, CpuControl::Result result);
     void closeProbe();
 
     std::unique_ptr<IProbe> m_probe;
     std::optional<CpuControl> m_cpu; // while there is a probe
     CpuState m_cpuState = CpuState::Unknown;
+    std::optional<CpuStepper> m_stepper; // during a step
+    QTimer m_stepTimer;
+    qint64 m_stepStart = 0; // in milliseconds of m_clock
     qint64 m_nextCpuRead = 0; // in milliseconds of m_clock
     std::vector<MemoryRange> m_blocks;
     std::vector<MemoryRange> m_fastBlocks;

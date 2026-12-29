@@ -37,7 +37,7 @@ CpuControl::Reading CpuControl::read()
     Reading reading{.wasReset = (value & dhcsr::SResetSt) != 0};
     if (reading.wasReset) {
         m_atStart = false;
-        if (!m_breakpoints.empty()) {
+        if (!allBreakpoints().empty()) {
             reading.status = writeBreakpoints().status; // some chips forget them
         }
     }
@@ -55,7 +55,7 @@ CpuControl::Reading CpuControl::read()
             reading.status = restoreVectorCatch();
         }
     } else {
-        m_held = m_held || !m_breakpoints.empty(); // it reached one
+        m_held = m_held || !allBreakpoints().empty(); // it reached one
         reading.state = m_atStart ? CpuState::Stopped : CpuState::Paused;
     }
     return reading;
@@ -87,13 +87,17 @@ CpuControl::Result CpuControl::waitForStatus(std::uint32_t mask, std::uint32_t e
 
 CpuControl::Address CpuControl::programCounter()
 {
+    return readRegister(dcrsr::ProgramCounter);
+}
+
+CpuControl::Address CpuControl::readRegister(std::uint32_t number)
+{
     std::uint32_t value = 0;
     if (const ProbeStatus status = readWord(dhcsr::Address, value);
         status != ProbeStatus::Ok || !(value & dhcsr::SHalt)) {
         return {.status = status};
     }
-    if (const ProbeStatus status
-        = m_probe.writeMem32(dcrsr::Address, dcrsr::ProgramCounter);
+    if (const ProbeStatus status = m_probe.writeMem32(dcrsr::Address, number);
         status != ProbeStatus::Ok) {
         return {.status = status};
     }
@@ -107,7 +111,7 @@ CpuControl::Address CpuControl::programCounter()
 
 ProbeStatus CpuControl::restoreDebugEnable()
 {
-    if (m_held || !m_breakpoints.empty() || !m_debugBefore) {
+    if (m_held || !allBreakpoints().empty() || !m_debugBefore) {
         return ProbeStatus::Ok;
     }
     // Otherwise a BKPT instruction in the program would halt it later instead of
@@ -152,6 +156,7 @@ CpuControl::Result CpuControl::pause()
     // Even if the answer gets lost, the processor may stand still now.
     m_held = true;
     m_atStart = false;
+    m_interruptsWait = false;
     const Result result = waitForStatus(dhcsr::SHalt, dhcsr::SHalt);
     if (!result.done && result.status == ProbeStatus::Ok) {
         // It must not halt later, when nobody expects it.
@@ -173,13 +178,21 @@ CpuControl::Result CpuControl::start()
     if (const ProbeStatus status = leaveBreakpoint(); status != ProbeStatus::Ok) {
         return {.status = status};
     }
+    return resume();
+}
+
+CpuControl::Result CpuControl::resume()
+{
+    if (const ProbeStatus status = finishSteps(); status != ProbeStatus::Ok) {
+        return {.status = status};
+    }
     if (const ProbeStatus status
         = m_probe.writeMem32(dhcsr::Address, dhcsr::Key | dhcsr::CDebugEn);
         status != ProbeStatus::Ok) {
         return {.status = status};
     }
     // With breakpoints it can be halted again already, which is no failure.
-    if (m_breakpoints.empty()) {
+    if (allBreakpoints().empty()) {
         if (const Result result = waitForStatus(dhcsr::SHalt, 0); !result.done) {
             return result;
         }
@@ -222,7 +235,7 @@ CpuControl::Result CpuControl::stop()
         return result;
     }
     ProbeStatus status = restoreVectorCatch();
-    if (status == ProbeStatus::Ok && !m_breakpoints.empty()) {
+    if (status == ProbeStatus::Ok && !allBreakpoints().empty()) {
         status = writeBreakpoints().status; // some chips forget them
     }
     return {.status = result.done ? status : result.status, .done = result.done};
@@ -239,7 +252,11 @@ CpuControl::Capacity CpuControl::breakpointCapacity()
 CpuControl::Result CpuControl::setBreakpoints(std::span<const std::uint32_t> addresses)
 {
     if (addresses.empty()) {
-        return clearBreakpoints();
+        if (!m_target) {
+            return clearBreakpoints();
+        }
+        m_breakpoints.clear();
+        return writeBreakpoints();
     }
     std::uint32_t value = 0;
     if (const ProbeStatus status = readWord(dhcsr::Address, value); status != ProbeStatus::Ok) {
@@ -256,7 +273,11 @@ CpuControl::Result CpuControl::setBreakpoints(std::span<const std::uint32_t> add
         }
     }
     m_breakpoints.assign(addresses.begin(), addresses.end());
-    const Result result = writeBreakpoints();
+    Result result = writeBreakpoints();
+    if (!result.done && result.status == ProbeStatus::Ok && m_target) {
+        m_target.reset(); // the user goes first
+        result = writeBreakpoints();
+    }
     if (!result.done && !IProbe::isConnectionError(result.status)) {
         (void)clearBreakpoints();
     }
@@ -271,14 +292,15 @@ CpuControl::Result CpuControl::writeBreakpoints()
     }
     const bool secondVersion = fpb::isSecondVersion(ctrl);
     std::vector<std::uint32_t> values(fpb::breakpointCount(ctrl), 0);
-    if (m_breakpoints.size() > values.size()) {
+    const std::vector<std::uint32_t> addresses = allBreakpoints();
+    if (addresses.size() > values.size()) {
         return {};
     }
-    for (std::size_t i = 0; i < m_breakpoints.size(); ++i) {
-        if (!secondVersion && m_breakpoints[i] >= fpb::FirstVersionEnd) {
+    for (std::size_t i = 0; i < addresses.size(); ++i) {
+        if (!secondVersion && addresses[i] >= fpb::FirstVersionEnd) {
             return {};
         }
-        values[i] = fpb::compValue(m_breakpoints[i], secondVersion);
+        values[i] = fpb::compValue(addresses[i], secondVersion);
     }
     for (std::size_t i = 0; i < values.size(); ++i) {
         const std::uint32_t address = fpb::compAddress(static_cast<std::uint32_t>(i));
@@ -297,9 +319,53 @@ CpuControl::Result CpuControl::writeBreakpoints()
     return {.status = status, .done = status == ProbeStatus::Ok && stored == values};
 }
 
+std::vector<std::uint32_t> CpuControl::allBreakpoints() const
+{
+    std::vector<std::uint32_t> result = m_breakpoints;
+    if (m_target && !hasBreakpointAt(*m_target)) {
+        result.push_back(*m_target);
+    }
+    return result;
+}
+
+bool CpuControl::hasBreakpointAt(std::uint32_t address) const
+{
+    return std::find(m_breakpoints.begin(), m_breakpoints.end(), address) != m_breakpoints.end();
+}
+
+CpuControl::Result CpuControl::runTo(std::uint32_t address, std::uint32_t from)
+{
+    if (!m_debugBefore) {
+        m_debugBefore = true; // see start()
+    }
+    m_target = address;
+    if (const Result result = writeBreakpoints(); !result.done) {
+        m_target.reset();
+        return result;
+    }
+    if (address != from) {
+        if (const ProbeStatus status = leaveBreakpoint(); status != ProbeStatus::Ok) {
+            return {.status = status};
+        }
+    }
+    return resume();
+}
+
+CpuControl::Result CpuControl::clearTarget()
+{
+    if (!m_target) {
+        return {.done = true};
+    }
+    if (m_breakpoints.empty()) {
+        return clearBreakpoints();
+    }
+    m_target.reset();
+    return writeBreakpoints();
+}
+
 CpuControl::Result CpuControl::clearBreakpoints()
 {
-    if (m_breakpoints.empty()) {
+    if (allBreakpoints().empty()) {
         return {.done = true};
     }
     std::uint32_t value = 0;
@@ -318,34 +384,51 @@ CpuControl::Result CpuControl::clearBreakpoints()
     }
     m_held = m_held || (value & dhcsr::SHalt) != 0; // it reached one just before
     m_breakpoints.clear();
+    m_target.reset();
     status = restoreDebugEnable();
     return {.status = status, .done = status == ProbeStatus::Ok};
 }
 
 ProbeStatus CpuControl::leaveBreakpoint()
 {
-    if (m_breakpoints.empty()) {
+    const std::vector<std::uint32_t> all = allBreakpoints();
+    if (all.empty()) {
         return ProbeStatus::Ok;
     }
     const Address place = programCounter();
     if (place.status != ProbeStatus::Ok || !place.value
-        || std::find(m_breakpoints.begin(), m_breakpoints.end(), *place.value)
-            == m_breakpoints.end()) {
+        || std::find(all.begin(), all.end(), *place.value) == all.end()) {
         return place.status;
     }
-    // One step without breakpoints. Without interrupts either, otherwise it would
-    // most likely end in one of them. C_MASKINTS may only change while halted.
+    const ProbeStatus status = step(*place.value).status;
+    return status == ProbeStatus::Ok ? finishSteps() : status;
+}
+
+CpuControl::Address CpuControl::step(std::uint32_t from)
+{
+    // C_MASKINTS may only change while halted.
     constexpr std::uint32_t Halted = dhcsr::Key | dhcsr::CDebugEn | dhcsr::CHalt;
-    ProbeStatus status = m_probe.writeMem32(fpb::CtrlAddress, fpb::CtrlKey);
-    for (const std::uint32_t value :
-         {Halted | dhcsr::CMaskInts,
-          dhcsr::Key | dhcsr::CDebugEn | dhcsr::CStep | dhcsr::CMaskInts}) {
-        if (status == ProbeStatus::Ok) {
-            status = m_probe.writeMem32(dhcsr::Address, value);
-        }
+    if (!m_debugBefore) {
+        m_debugBefore = true; // see start()
+    }
+    ProbeStatus status = ProbeStatus::Ok;
+    const std::vector<std::uint32_t> all = allBreakpoints();
+    const bool isAtBreakpoint = std::find(all.begin(), all.end(), from) != all.end();
+    if (isAtBreakpoint) {
+        status = m_probe.writeMem32(fpb::CtrlAddress, fpb::CtrlKey);
+    }
+    if (status == ProbeStatus::Ok && !m_interruptsWait) {
+        status = m_probe.writeMem32(dhcsr::Address, Halted | dhcsr::CMaskInts);
+        m_interruptsWait = true;
     }
     if (status == ProbeStatus::Ok) {
-        Result stepped = waitForStatus(dhcsr::SHalt, dhcsr::SHalt);
+        status = m_probe.writeMem32(dhcsr::Address, dhcsr::Key | dhcsr::CDebugEn | dhcsr::CStep
+                                        | dhcsr::CMaskInts);
+        m_held = true;
+        m_atStart = false;
+    }
+    if (status == ProbeStatus::Ok) {
+        const Result stepped = waitForStatus(dhcsr::SHalt, dhcsr::SHalt);
         status = stepped.status;
         if (status == ProbeStatus::Ok && !stepped.done) {
             // An instruction that waits for something.
@@ -355,18 +438,28 @@ ProbeStatus CpuControl::leaveBreakpoint()
             }
         }
     }
-    if (status == ProbeStatus::Ok) {
-        status = m_probe.writeMem32(dhcsr::Address, Halted);
-    }
-    if (status == ProbeStatus::Ok) {
+    if (status == ProbeStatus::Ok && isAtBreakpoint) {
         status = m_probe.writeMem32(fpb::CtrlAddress, fpb::CtrlKey | fpb::CtrlEnable);
+    }
+    return status == ProbeStatus::Ok ? programCounter() : Address{.status = status};
+}
+
+ProbeStatus CpuControl::finishSteps()
+{
+    if (!m_interruptsWait) {
+        return ProbeStatus::Ok;
+    }
+    const ProbeStatus status = m_probe.writeMem32(
+        dhcsr::Address, dhcsr::Key | dhcsr::CDebugEn | dhcsr::CHalt);
+    if (status == ProbeStatus::Ok) {
+        m_interruptsWait = false;
     }
     return status;
 }
 
 bool CpuControl::release()
 {
-    if (!m_held && m_breakpoints.empty()) {
+    if (!m_held && allBreakpoints().empty()) {
         return true;
     }
     if (!m_probe.isConnected() && m_probe.connect() != ProbeStatus::Ok) {

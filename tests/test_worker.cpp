@@ -1,3 +1,5 @@
+#include "FakeCpu.h"
+
 #include "core/CortexMRegisters.h"
 #include "core/MockProbe.h"
 #include "worker/ElfLoader.h"
@@ -30,6 +32,8 @@ private slots:
     void reachesBreakpoints();
     void forgetsBreakpointsAfterLinkLoss();
     void removesBreakpointsBeforeLeaving();
+    void steps();
+    void pausesLongSteps();
     void startsCpuBeforeLeaving_data();
     void startsCpuBeforeLeaving();
     void showsHeldCpuAfterReconnect();
@@ -62,7 +66,34 @@ private:
         return m_probe->readMem32(address, value) == ProbeStatus::Ok ? value[0] : 0xDEADBEEF;
     }
 
+    // A main function with three lines, the second one calls a function that never
+    // returns.
+    ProbeFactory cpuFactory()
+    {
+        return [this] {
+            auto cpu = std::make_unique<FakeCpu>();
+            m_cpu = cpu.get();
+            cpu->setCode(0x08000100, {0xBF00, 0xF000, 0xF87D, 0xBF00});
+            cpu->setCode(0x08000200, {0xE7FE});
+            cpu->place(0x08000100);
+            return cpu;
+        };
+    }
+    std::shared_ptr<const ElfSymbols> cpuProgram() const
+    {
+        const std::vector<LineRow> rows{{0x08000100, {0, 1}, true},
+                                        {0x08000102, {0, 2}, true},
+                                        {0x08000106, {0, 3}, true},
+                                        {.address = 0x08000108}};
+        const MemoryRegion code{.range = {0x08000100, 8},
+                                .data = {0x00, 0xBF, 0x00, 0xF0, 0x7D, 0xF8, 0x00, 0xBF}};
+        return std::make_shared<const ElfSymbols>(
+            std::vector<TypeInfo>{{.name = "void"}}, std::vector<Variable>{},
+            std::vector<std::string>{"a.c"}, rows, std::vector<MemoryRegion>{code});
+    }
+
     MockProbe *m_probe = nullptr;
+    FakeCpu *m_cpu = nullptr;
 };
 
 void TestWorker::readsPeriodically()
@@ -349,6 +380,77 @@ void TestWorker::removesBreakpointsBeforeLeaving()
     QCOMPARE(target->readMem32(cortexm::fpb::Comp0Address, value), ProbeStatus::Ok);
     QCOMPARE(value[0], 0u);
     QVERIFY(!target->wasInDanger());
+}
+
+void TestWorker::steps()
+{
+    PollingWorker worker;
+    QSignalSpy states(&worker, &PollingWorker::cpuStateChanged);
+    QSignalSpy places(&worker, &PollingWorker::cpuHeldAt);
+    QSignalSpy problems(&worker, &PollingWorker::stepFailed);
+    const auto program = cpuProgram();
+    worker.stepCpu(StepKind::Over, program); // not connected: nothing happens
+    worker.setInterval(5);
+    worker.start(cpuFactory());
+    QCOMPARE(places.size(), 1);
+    worker.stepCpu(StepKind::Over, program);
+    worker.stepCpu(StepKind::Over, program); // too fast, only one is done
+    QTRY_COMPARE(places.size(), 2);
+    QCOMPARE(places[1].at(0).toUInt(), 0x08000102u);
+    QTest::qWait(300);
+    QCOMPARE(places.size(), 2);
+    QCOMPARE(states.size(), 1); // always paused, nothing flickers
+    QCOMPARE(problems.size(), 0);
+
+    worker.stepCpu(StepKind::Out, program);
+    QTRY_COMPARE(problems.size(), 1);
+    QCOMPARE(problems[0].at(0).value<CpuStepper::State>(), CpuStepper::State::NoCaller);
+    QTRY_COMPARE(places.size(), 3);
+
+    // Running, there is nothing to step.
+    worker.startCpu();
+    worker.stepCpu(StepKind::Over, program);
+    QTest::qWait(100);
+    QCOMPARE(states.last().at(0).value<CpuState>(), CpuState::Running);
+}
+
+void TestWorker::pausesLongSteps()
+{
+    PollingWorker worker;
+    QSignalSpy states(&worker, &PollingWorker::cpuStateChanged);
+    QSignalSpy places(&worker, &PollingWorker::cpuHeldAt);
+    const auto program = cpuProgram();
+    const auto state = [&] { return states.last().at(0).value<CpuState>(); };
+    worker.setInterval(5);
+    worker.start(cpuFactory());
+    m_cpu->place(0x08000102);
+    worker.stepCpu(StepKind::Over, program);
+    QTRY_COMPARE(state(), CpuState::Running);
+    QCOMPARE(m_cpu->breakpointsInUse(), 1);
+    worker.pauseCpu();
+    QCOMPARE(state(), CpuState::Paused);
+    QCOMPARE(places.last().at(0).toUInt(), 0x08000200u);
+    QCOMPARE(m_cpu->breakpointsInUse(), 0);
+
+    // Resume lets it run on, without a breakpoint.
+    m_cpu->place(0x08000102);
+    worker.stepCpu(StepKind::Over, program);
+    QTRY_COMPARE(state(), CpuState::Running);
+    worker.startCpu();
+    QCOMPARE(m_cpu->breakpointsInUse(), 0);
+    QTest::qWait(300);
+    QCOMPARE(state(), CpuState::Running);
+
+    // A lost link ends the step, too.
+    worker.pauseCpu();
+    m_cpu->place(0x08000102);
+    worker.stepCpu(StepKind::Over, program);
+    QTRY_COMPARE(state(), CpuState::Running);
+    m_cpu->isBroken = true;
+    QTRY_COMPARE(state(), CpuState::Unknown);
+    m_cpu->isBroken = false;
+    QTRY_COMPARE_WITH_TIMEOUT(state(), CpuState::Running, 3000);
+    QCOMPARE(m_cpu->breakpointsInUse(), 0);
 }
 
 void TestWorker::startsCpuBeforeLeaving_data()

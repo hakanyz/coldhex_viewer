@@ -57,6 +57,21 @@ public:
     };
     // The next instruction of a processor that stands still.
     Address programCounter();
+    // Another register, with its number for DCRSR.
+    Address readRegister(std::uint32_t number);
+
+    // Executes the instruction at `from`, where the processor stands, and returns
+    // the next one. Interrupts have to wait until finishSteps(), otherwise the
+    // step would most likely end in one of them.
+    Address step(std::uint32_t from);
+    ProbeStatus finishSteps();
+    // Goes on from `from` with one more breakpoint, until clearTarget(). If it is
+    // the same place, only pending interrupts are executed. Not done, and not
+    // started, if there is no breakpoint left or it cannot be there.
+    Result runTo(std::uint32_t address, std::uint32_t from);
+    Result clearTarget();
+    // Whether the user set one there.
+    bool hasBreakpointAt(std::uint32_t address) const;
 
     // How many breakpoints the target can have at once.
     struct Capacity
@@ -82,7 +97,10 @@ private:
     // Waits until the bits in `mask` are `expected`.
     Result waitForStatus(std::uint32_t mask, std::uint32_t expected);
     Result writeBreakpoints();
+    // Those of the user and of runTo().
     Result clearBreakpoints();
+    std::vector<std::uint32_t> allBreakpoints() const;
+    Result resume();
     // Executes the instruction at a breakpoint, which would halt again at once.
     ProbeStatus leaveBreakpoint();
     // Undo what was changed beside the state. The first one waits until halting
@@ -93,7 +111,9 @@ private:
     IProbe &m_probe;
     bool m_held = false;
     bool m_atStart = false; // held by stop()
+    bool m_interruptsWait = false; // see step()
     std::vector<std::uint32_t> m_breakpoints;
+    std::optional<std::uint32_t> m_target; // see runTo()
     std::optional<bool> m_debugBefore;    // before we enabled halting debug
     std::optional<std::uint32_t> m_demcr; // before stop(), until it is restored
 };

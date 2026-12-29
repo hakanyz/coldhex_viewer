@@ -158,6 +158,8 @@ ProbeStatus MockProbe::writeMem32(std::uint32_t address, std::uint32_t value)
     if (address == dcrsr::Address) {
         if ((m_dhcsr & dhcsr::SHalt) && value == dcrsr::ProgramCounter) {
             m_registerData = m_programCounter;
+        } else {
+            m_registerData = 0;
         }
         return ProbeStatus::Ok;
     }
@@ -281,7 +283,9 @@ void MockProbe::writeDhcsr(std::uint32_t value)
     // so the core is already back in the halted state.
     const bool stepped = wasHalted && (value & dhcsr::CStep);
     if (stepped && !(value & dhcsr::CHalt)) {
-        m_programCounter += 2;
+        // Some instructions have 32 bits.
+        const std::uint8_t *code = ramAt(m_programCounter, 2);
+        m_programCounter += code && (code[1] >> 3) >= 0x1D ? 4 : 2;
     }
     const std::vector<std::uint32_t> places = breakpoints();
     if (wasHalted && !(value & dhcsr::CHalt)
