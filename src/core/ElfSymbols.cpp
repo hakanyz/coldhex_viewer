@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <numeric>
 #include <tuple>
 
 namespace {
@@ -22,15 +23,46 @@ bool isSameName(std::string_view a, std::string_view b)
 
 ElfSymbols::ElfSymbols(std::vector<TypeInfo> types, std::vector<Variable> variables,
                        std::vector<std::string> sourceFiles, std::vector<LineRow> rows,
-                       std::vector<MemoryRegion> regions)
+                       std::vector<MemoryRegion> regions, std::vector<Function> functions,
+                       std::vector<FrameRow> frames, std::vector<CodeSymbol> codeSymbols)
     : m_types(std::move(types))
     , m_variables(std::move(variables))
     , m_sourceFiles(std::move(sourceFiles))
     , m_rows(std::move(rows))
     , m_regions(std::move(regions))
+    , m_functions(std::move(functions))
+    , m_frames(std::move(frames))
+    , m_codeSymbols(std::move(codeSymbols))
 {
+    std::stable_sort(m_codeSymbols.begin(), m_codeSymbols.end(),
+                     [](const CodeSymbol &a, const CodeSymbol &b) { return a.address < b.address; });
+
+    // The end of a function goes before the start of the next one, see below.
+    std::stable_sort(m_frames.begin(), m_frames.end(), [](const FrameRow &a, const FrameRow &b) {
+        return std::make_tuple(a.address, a.isKnown) < std::make_tuple(b.address, b.isKnown);
+    });
+
     std::stable_sort(m_variables.begin(), m_variables.end(),
                      [](const Variable &a, const Variable &b) { return a.node.name < b.node.name; });
+
+    m_variablesByAddress.resize(m_variables.size());
+    std::iota(m_variablesByAddress.begin(), m_variablesByAddress.end(), std::size_t{0});
+    std::stable_sort(m_variablesByAddress.begin(), m_variablesByAddress.end(),
+                     [this](std::size_t a, std::size_t b) {
+                         return m_variables[a].node.address < m_variables[b].node.address;
+                     });
+
+    const auto functionKey = [](const Function &function) {
+        return std::tie(function.location.file, function.location.line, function.name);
+    };
+    std::sort(m_functions.begin(), m_functions.end(),
+              [&](const Function &a, const Function &b) { return functionKey(a) < functionKey(b); });
+    // A function in a header is there once for each file that includes it.
+    m_functions.erase(std::unique(m_functions.begin(), m_functions.end(),
+                                  [&](const Function &a, const Function &b) {
+                                      return functionKey(a) == functionKey(b);
+                                  }),
+                      m_functions.end());
 
     // The end of one function can share its address with the start of the next.
     // The end goes first, so that a lookup finds the start.
@@ -241,6 +273,79 @@ std::optional<SourceLocation> ElfSymbols::locationOf(std::uint32_t address) cons
     }
     const SourceLocation &location = std::prev(next)->location;
     return location.line != 0 ? std::optional(location) : std::nullopt;
+}
+
+bool ElfSymbols::isLineStart(std::uint32_t address) const
+{
+    const auto [first, last] = std::equal_range(
+        m_rows.begin(), m_rows.end(), LineRow{.address = address},
+        [](const LineRow &a, const LineRow &b) { return a.address < b.address; });
+    return std::any_of(first, last,
+                       [](const LineRow &row) { return row.isStatement && row.location.line != 0; });
+}
+
+const FrameRow *ElfSymbols::frameOf(std::uint32_t address) const
+{
+    const auto next = std::upper_bound(
+        m_frames.begin(), m_frames.end(), address,
+        [](std::uint32_t key, const FrameRow &row) { return key < row.address; });
+    if (next == m_frames.begin()) {
+        return nullptr;
+    }
+    const FrameRow &row = *std::prev(next);
+    return row.isKnown ? &row : nullptr;
+}
+
+bool ElfSymbols::isFunctionStart(std::uint32_t address) const
+{
+    const FrameRow *row = frameOf(address);
+    return row && row->startsFunction && row->address == address;
+}
+
+const CodeSymbol *ElfSymbols::functionAt(std::uint32_t address) const
+{
+    auto it = std::upper_bound(
+        m_codeSymbols.begin(), m_codeSymbols.end(), address,
+        [](std::uint32_t key, const CodeSymbol &symbol) { return key < symbol.address; });
+    const auto region = std::find_if(m_regions.begin(), m_regions.end(), [&](const auto &candidate) {
+        return candidate.isExecutable && address >= candidate.range.address
+            && address - candidate.range.address < candidate.range.size;
+    });
+    while (region != m_regions.end() && it != m_codeSymbols.begin()) {
+        --it;
+        if (it->address < region->range.address) {
+            break;
+        }
+        if (it->kind == CodeSymbol::Kind::Function) {
+            return it->size == 0 || address - it->address < it->size ? &*it : nullptr;
+        }
+    }
+    return nullptr;
+}
+
+const Variable *ElfSymbols::variableAt(std::uint32_t address) const
+{
+    const auto next = std::upper_bound(m_variablesByAddress.begin(), m_variablesByAddress.end(),
+                                       address, [this](std::uint32_t key, std::size_t index) {
+                                           return key < m_variables[index].node.address;
+                                       });
+    if (next == m_variablesByAddress.begin()) {
+        return nullptr;
+    }
+    const Variable &variable = m_variables[*std::prev(next)];
+    const std::uint32_t size = std::max(type(variable.node.type).size, 1u);
+    return address - variable.node.address < size ? &variable : nullptr;
+}
+
+std::optional<std::uint32_t> ElfSymbols::contentAt(std::uint32_t address) const
+{
+    for (const MemoryRegion &region : m_regions) {
+        const std::uint32_t offset = address - region.range.address;
+        if (address >= region.range.address && std::uint64_t{offset} + 1 < region.data.size()) {
+            return region.data[offset] | (std::uint32_t{region.data[offset + 1]} << 8);
+        }
+    }
+    return std::nullopt;
 }
 
 std::optional<LineMapping> ElfSymbols::breakpointFor(SourceLocation location) const

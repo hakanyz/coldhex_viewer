@@ -3,15 +3,20 @@
 #include "core/CmsisDapProbe.h"
 #include "core/CortexMRegisters.h"
 #include "core/MockProbe.h"
+#include "ui/BreakpointModel.h"
 #include "ui/ChipListModel.h"
 #include "ui/PlotPanel.h"
 #include "ui/RegisterModel.h"
+#include "ui/CpuRegisterModel.h"
+#include "ui/SourceFileModel.h"
+#include "ui/SourcePanel.h"
 #include "ui/SymbolListModel.h"
 #include "ui/Theme.h"
 #include "ui/WatchTreeModel.h"
 #include "ui/WatchView.h"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QCompleter>
 #include <QDir>
@@ -100,6 +105,33 @@ std::vector<MockProbe::MovingValue> movingValues(const ElfSymbols &symbols)
     return result;
 }
 
+// Where the mock probe can stand when it is paused.
+std::vector<std::uint32_t> codePlaces(const ElfSymbols &symbols)
+{
+    constexpr std::size_t Step = 7; // not always the next line
+    std::vector<std::uint32_t> result;
+    const std::vector<LineMapping> &places = symbols.breakpointPlaces();
+    for (std::size_t i = 0; i < places.size(); i += Step) {
+        result.push_back(places[i].address);
+    }
+    return result;
+}
+
+// Gives the action a key and shows it in the corner of its button.
+void addKey(QToolBar *bar, QAction *action, const QKeySequence &key)
+{
+    action->setShortcut(key);
+    action->setShortcutContext(Qt::ApplicationShortcut); // also in the window of the plot
+    action->setAutoRepeat(false);
+    QWidget *button = bar->widgetForAction(action);
+    auto *label = new QLabel(action->shortcut().toString(QKeySequence::NativeText));
+    label->setObjectName(QStringLiteral("key"));
+    label->setAttribute(Qt::WA_TransparentForMouseEvents);
+    auto *layout = new QVBoxLayout(button);
+    layout->setContentsMargins(0, 2, 4, 0);
+    layout->addWidget(label, 0, Qt::AlignTop | Qt::AlignRight);
+}
+
 } // namespace
 
 MainWindow::MainWindow(QWidget *parent)
@@ -108,7 +140,11 @@ MainWindow::MainWindow(QWidget *parent)
     , m_symbolFilter(new QSortFilterProxyModel(this))
     , m_registerModel(new RegisterModel(this))
     , m_registerFilter(new QSortFilterProxyModel(this))
+    , m_fileModel(new SourceFileModel(this))
+    , m_cpuModel(new CpuRegisterModel(this))
+    , m_fileFilter(new QSortFilterProxyModel(this))
     , m_watchModel(new WatchTreeModel(this))
+    , m_breakpointModel(new BreakpointModel(this))
 {
     setWindowTitle(QStringLiteral("ColdHex Viewer"));
     setWindowIcon(icon("app"));
@@ -121,6 +157,9 @@ MainWindow::MainWindow(QWidget *parent)
     // The name of a peripheral shows all of its registers.
     m_registerFilter->setRecursiveFilteringEnabled(true);
     m_registerFilter->setAutoAcceptChildRows(true);
+    m_fileFilter->setSourceModel(m_fileModel);
+    m_fileFilter->setFilterCaseSensitivity(Qt::CaseInsensitive);
+    m_fileFilter->setRecursiveFilteringEnabled(true);
 
     createActions();
     createSettingsDock();
@@ -159,6 +198,11 @@ void MainWindow::useSettings(const QString &folder)
     }
     m_splitterState = bytes("splitter");
     m_splitter->restoreState(m_splitterState);
+    m_sourceSplitter->restoreState(bytes("sourceSplitter"));
+    m_sourceWindowGeometry = bytes("sourceGeometry");
+    winId(); // the window of the source belongs to this one, which is not shown yet
+    m_sourcePanel->setOwnWindow(settings[QLatin1String("sourceWindow")].toBool());
+    m_sourceAction->setChecked(settings[QLatin1String("source")].toBool());
     m_plotWindowGeometry = bytes("plotGeometry");
     m_plotPanel->setOwnWindow(settings[QLatin1String("plotWindow")].toBool());
 
@@ -171,6 +215,8 @@ void MainWindow::useSettings(const QString &folder)
     };
     choose(m_speedBox, "speed");
     choose(m_rateBox, "rate");
+    choose(m_onConnectBox, "onConnect");
+    m_warnAction->setChecked(settings[QLatin1String("warnBeforeHolding")].toBool(true));
     m_lastProbe = settings[QLatin1String("probe")].toString();
     m_lastProgram = settings[QLatin1String("program")].toString();
 
@@ -201,6 +247,11 @@ void MainWindow::saveSettings()
     } else if (m_plotPanel->isVisible()) {
         m_splitterState = m_splitter->saveState();
     }
+    if (m_sourcePanel->isWindow()) {
+        m_sourceWindowGeometry = m_sourcePanel->saveGeometry();
+    } else {
+        m_sourceSplitterState = m_sourceSplitter->saveState();
+    }
     const auto text = [](const QByteArray &bytes) { return QString::fromLatin1(bytes.toBase64()); };
     const QJsonObject settings{
         {QStringLiteral("geometry"), text(saveGeometry())},
@@ -208,10 +259,16 @@ void MainWindow::saveSettings()
         {QStringLiteral("consoleFolded"), m_console->isFolded()},
         {QStringLiteral("consoleHeight"), m_console->openHeight()},
         {QStringLiteral("splitter"), text(m_splitterState)},
+        {QStringLiteral("source"), m_sourceAction->isChecked()},
+        {QStringLiteral("sourceSplitter"), text(m_sourceSplitterState)},
+        {QStringLiteral("sourceGeometry"), text(m_sourceWindowGeometry)},
+        {QStringLiteral("sourceWindow"), m_sourcePanel->isWindow()},
         {QStringLiteral("plotGeometry"), text(m_plotWindowGeometry)},
         {QStringLiteral("plotWindow"), m_plotPanel->isWindow()},
         {QStringLiteral("speed"), m_speedBox->currentData().toInt()},
         {QStringLiteral("rate"), m_rateBox->currentData().toInt()},
+        {QStringLiteral("onConnect"), m_onConnectBox->currentData().toInt()},
+        {QStringLiteral("warnBeforeHolding"), m_warnAction->isChecked()},
         {QStringLiteral("probe"), m_lastProbe},
         {QStringLiteral("program"), m_lastProgram},
     };
@@ -234,6 +291,8 @@ void MainWindow::saveProgram()
         {QStringLiteral("rows"), m_watchModel->saveRows()},
         {QStringLiteral("expanded"), m_watchView->saveExpandedRows()},
         {QStringLiteral("plot"), m_plotPanel->saveState()},
+        {QStringLiteral("source"), m_sourcePanel->saveState()},
+        {QStringLiteral("breakpoints"), m_breakpointModel->saveState()},
     };
     (void)m_store->save(SettingsStore::nameFor(m_program), content);
 }
@@ -272,6 +331,8 @@ void MainWindow::restoreRows()
         = m_watchModel->restoreRows(content[QLatin1String("rows")].toArray());
     m_watchView->restoreExpandedRows(content[QLatin1String("expanded")].toArray());
     m_plotPanel->restoreState(content[QLatin1String("plot")].toObject(), ids);
+    m_sourcePanel->restoreState(content[QLatin1String("source")].toObject());
+    m_breakpointModel->restoreState(content[QLatin1String("breakpoints")].toArray());
 }
 
 void MainWindow::warnAboutDamage(const QString &what)
@@ -296,7 +357,7 @@ MainWindow::~MainWindow()
 void MainWindow::createActions()
 {
     m_connectAction = new QAction(icon("connect"), tr("Connect"), this);
-    connect(m_connectAction, &QAction::triggered, this, &MainWindow::connectProbe);
+    connect(m_connectAction, &QAction::triggered, this, &MainWindow::connectAsChosen);
 
     m_disconnectAction = new QAction(icon("disconnect"), tr("Disconnect"), this);
     connect(m_disconnectAction, &QAction::triggered, this,
@@ -307,14 +368,28 @@ void MainWindow::createActions()
     connect(m_openAction, &QAction::triggered, this, &MainWindow::chooseElf);
 
     m_reloadAction = new QAction(icon("reload"), tr("Reload"), this);
-    m_reloadAction->setShortcut(QKeySequence::Refresh);
+    m_reloadAction->setShortcut(Qt::CTRL | Qt::Key_R); // F5 starts the program
     m_reloadAction->setEnabled(false);
     connect(m_reloadAction, &QAction::triggered, &m_loader, &ElfLoader::reload);
 
+    m_startAction = new QAction(icon("start"), tr("Start"), this);
+    connect(m_startAction, &QAction::triggered, this,
+            [this] { QMetaObject::invokeMethod(m_worker, &PollingWorker::startCpu); });
     m_pauseAction = new QAction(icon("pause"), tr("Pause"), this);
-    m_pauseAction->setCheckable(true);
-    m_pauseAction->setToolTip(tr("Stop updating the values; the target keeps running"));
-    connect(m_pauseAction, &QAction::toggled, this, [this](bool paused) {
+    m_pauseAction->setToolTip(tr("Hold the program in the target where it is"));
+    connect(m_pauseAction, &QAction::triggered, this, [this] { holdCpu(CpuState::Paused); });
+    m_stopAction = new QAction(icon("stop"), tr("Stop"), this);
+    m_stopAction->setToolTip(tr("Reset the chip and hold it at the beginning of its program"));
+    connect(m_stopAction, &QAction::triggered, this, [this] { holdCpu(CpuState::Stopped); });
+
+    m_warnAction = new QAction(tr("Warn before Pause and Stop"), this);
+    m_warnAction->setCheckable(true);
+    m_warnAction->setChecked(true);
+
+    m_pauseReadingAction = new QAction(tr("Pause reading"), this);
+    m_pauseReadingAction->setCheckable(true);
+    m_pauseReadingAction->setToolTip(tr("Stop updating the values; the target keeps running"));
+    connect(m_pauseReadingAction, &QAction::toggled, this, [this](bool paused) {
         QMetaObject::invokeMethod(m_worker, [worker = m_worker, paused] {
             worker->setPaused(paused);
         });
@@ -334,17 +409,63 @@ void MainWindow::createActions()
     m_plotAction->setToolTip(tr("Draw the selected variables over time"));
     m_plotAction->setEnabled(false);
 
+    m_sourceAction = new QAction(icon("source"), tr("Source"), this);
+    m_sourceAction->setToolTip(tr("Show the source code beside the watch list"));
+    m_sourceAction->setCheckable(true);
+    connect(m_sourceAction, &QAction::toggled, this,
+            [this](bool visible) {
+                m_sourcePanel->setVisible(visible);
+                if (visible) {
+                    m_sourcePanel->returnToHeldLine();
+                }
+            });
+
+    const auto addStep = [this](const char *iconName, const QString &text, const QString &toolTip,
+                                StepKind kind) {
+        auto *action = new QAction(icon(iconName), text, this);
+        action->setToolTip(toolTip);
+        connect(action, &QAction::triggered, this, [this, kind] { stepCpu(kind); });
+        m_stepActions.append(action);
+    };
+    addStep("step-over", tr("Step over"), tr("Go to the next line, without entering functions"),
+            StepKind::Over);
+    addStep("step-into", tr("Step into"), tr("Go to the next line, also in a called function"),
+            StepKind::Into);
+    addStep("step-out", tr("Step out"), tr("Go on until this function returns"), StepKind::Out);
+
     QToolBar *bar = addToolBar(tr("Toolbar"));
     bar->setObjectName(QStringLiteral("toolbar")); // for saveState()
     bar->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
     bar->setIconSize({20, 20});
     bar->addActions({m_connectAction, m_disconnectAction});
+    addKey(bar, m_connectAction, Qt::Key_F1);
+    addKey(bar, m_disconnectAction, Qt::Key_F2);
+    bar->addSeparator();
+    // These affect the target, so they look different.
+    for (QAction *action : QList{m_startAction, m_pauseAction, m_stopAction} + m_stepActions) {
+        bar->addAction(action);
+        QWidget *button = bar->widgetForAction(action);
+        button->setProperty("controlsCpu", true);
+        // The change from "Start" to "Resume" must not move the others.
+        button->setMinimumWidth(button->fontMetrics().horizontalAdvance(
+                                    m_stepActions.contains(action) ? action->text() : tr("Resume"))
+                                + 34);
+    }
+    // Space for its long key.
+    QWidget *outButton = bar->widgetForAction(m_stepActions.last());
+    outButton->setMinimumWidth(outButton->minimumWidth() + 26);
+    addKey(bar, m_startAction, Qt::Key_F5);
+    addKey(bar, m_pauseAction, Qt::Key_F6);
+    addKey(bar, m_stopAction, Qt::Key_F7);
+    addKey(bar, m_stepActions[0], Qt::Key_F10);
+    addKey(bar, m_stepActions[1], Qt::Key_F11);
+    addKey(bar, m_stepActions[2], Qt::CTRL | Qt::Key_F11);
     bar->addSeparator();
     bar->addActions({m_openAction, m_reloadAction});
     bar->addSeparator();
-    bar->addAction(m_pauseAction);
-    bar->addSeparator();
     bar->addActions({m_addAction, m_removeAction, m_plotAction});
+    bar->addSeparator();
+    bar->addAction(m_sourceAction);
 }
 
 void MainWindow::createMenus()
@@ -355,7 +476,13 @@ void MainWindow::createMenus()
     file->addAction(tr("Exit"), this, &QWidget::close);
 
     QMenu *target = menuBar()->addMenu(tr("Target"));
-    target->addActions({m_connectAction, m_disconnectAction, m_pauseAction});
+    target->addActions({m_connectAction, m_disconnectAction});
+    target->addSeparator();
+    target->addActions({m_startAction, m_pauseAction, m_stopAction});
+    target->addActions(m_stepActions);
+    target->addAction(m_warnAction);
+    target->addSeparator();
+    target->addAction(m_pauseReadingAction);
 
     menuBar()->addAction(createPopupMenu()->menuAction());
     menuBar()->actions().last()->setText(tr("View"));
@@ -375,6 +502,7 @@ QMenu *MainWindow::createPopupMenu()
     QMenu *menu = QMainWindow::createPopupMenu();
     menu->removeAction(m_console->toggleViewAction());
     menu->addAction(m_console->openAction());
+    menu->addAction(m_sourceAction);
     return menu;
 }
 
@@ -386,12 +514,9 @@ void MainWindow::createSettingsDock()
     m_elfPath = new QLineEdit;
     m_elfPath->setReadOnly(true);
     m_elfPath->setPlaceholderText(tr("No file"));
-    m_elfInfo = new QLabel(tr("Built with debug information (-g)"));
-    m_elfInfo->setObjectName(QStringLiteral("dim"));
     auto *elfLayout = new QGridLayout(elfGroup);
     elfLayout->addWidget(openButton, 0, 0);
     elfLayout->addWidget(m_elfPath, 0, 1);
-    elfLayout->addWidget(m_elfInfo, 1, 0, 1, 2);
 
     m_chipEdit = new QLineEdit;
     m_chipEdit->setObjectName(QStringLiteral("chip"));
@@ -408,14 +533,16 @@ void MainWindow::createSettingsDock()
             chooseChip({});
         }
     });
-    m_chipInfo = new QLabel;
-    m_chipInfo->setObjectName(QStringLiteral("dim"));
-    m_chipInfo->hide();
     auto *chipLabel = new QLabel(tr("Chip"));
     chipLabel->setAlignment(Qt::AlignCenter);
-    elfLayout->addWidget(chipLabel, 2, 0);
-    elfLayout->addWidget(m_chipEdit, 2, 1);
-    elfLayout->addWidget(m_chipInfo, 3, 0, 1, 2);
+    elfLayout->addWidget(chipLabel, 1, 0);
+    elfLayout->addWidget(m_chipEdit, 1, 1);
+    m_projectInfo = new QLabel;
+    m_projectInfo->setObjectName(QStringLiteral("dim"));
+    m_projectInfo->setMinimumWidth(1); // a long text must not make the panel wider
+    elfLayout->addWidget(m_projectInfo, 2, 0, 1, 2);
+    m_variableText = tr("Built with debug information (-g)");
+    showProjectInfo();
 
     auto *connectionGroup = new QGroupBox(tr("Connection"));
     m_probeBox = new QComboBox;
@@ -459,6 +586,14 @@ void MainWindow::createSettingsDock()
     connectionLayout->addRow(tr("Probe"), probeRow);
     connectionLayout->addRow(tr("Speed"), m_speedBox);
     connectionLayout->addRow(tr("Sampling"), m_rateBox);
+    m_onConnectBox = new QComboBox;
+    m_onConnectBox->setObjectName(QStringLiteral("onConnect"));
+    m_onConnectBox->addItem(tr("Keep running"), static_cast<int>(CpuState::Running));
+    m_onConnectBox->addItem(tr("Pause"), static_cast<int>(CpuState::Paused));
+    m_onConnectBox->addItem(tr("Stop at the beginning"), static_cast<int>(CpuState::Stopped));
+    m_onConnectBox->setToolTip(tr("What happens to the program in the target when you connect.\n"
+                                  "Stop at the beginning resets the chip."));
+    connectionLayout->addRow(tr("On connect"), m_onConnectBox);
 
     auto *variablesPage = new QWidget;
     auto *filter = new QLineEdit;
@@ -509,10 +644,14 @@ void MainWindow::createSettingsDock()
 
     m_tabs = new QTabWidget;
     m_tabs->addTab(variablesPage, tr("Variables"));
+    createFilePage();
+    createCpuPage();
     connect(m_tabs, &QTabWidget::currentChanged, this, [this] {
         const QTreeView *view
             = m_tabs->currentWidget() == m_registerPage ? m_registerView : m_symbolView;
-        m_addAction->setEnabled(view->selectionModel()->hasSelection());
+        m_addAction->setEnabled(m_tabs->currentWidget() != m_filePage
+                                && m_tabs->currentWidget() != m_cpuPage
+                                && view->selectionModel()->hasSelection());
     });
 
     auto *panel = new QWidget;
@@ -526,6 +665,79 @@ void MainWindow::createSettingsDock()
     dock->setWidget(panel);
     addDockWidget(Qt::LeftDockWidgetArea, dock);
     resizeDocks({dock}, {330}, Qt::Horizontal);
+}
+
+void MainWindow::createFilePage()
+{
+    auto *filter = new QLineEdit;
+    filter->setObjectName(QStringLiteral("fileFilter"));
+    filter->setPlaceholderText(tr("Find a file or function"));
+    filter->setClearButtonEnabled(true);
+    filter->addAction(icon("search"), QLineEdit::LeadingPosition);
+    m_fileView = new QTreeView;
+    m_fileView->setObjectName(QStringLiteral("files"));
+    m_fileView->setModel(m_fileFilter);
+    m_fileView->setUniformRowHeights(true);
+    m_fileView->setAlternatingRowColors(true);
+    connect(filter, &QLineEdit::textChanged, this, [this](const QString &text) {
+        m_fileFilter->setFilterFixedString(text);
+        if (text.isEmpty()) {
+            m_fileView->collapseAll();
+            m_fileView->expand(m_fileFilter->mapFromSource(m_fileModel->mainFolder()));
+        } else {
+            m_fileView->expandAll();
+        }
+    });
+    const auto open = [this](const QModelIndex &index) {
+        if (const QString path = SourceFileModel::pathOf(index); !path.isEmpty()) {
+            showSource();
+            m_sourcePanel->openFile(path, SourceFileModel::lineOf(index));
+        }
+    };
+    connect(m_fileView, &QTreeView::clicked, this, open);
+    connect(m_fileView, &QTreeView::activated, this, open);
+    m_filePage = new QWidget;
+    auto *layout = new QVBoxLayout(m_filePage);
+    layout->addWidget(filter);
+    layout->addWidget(m_fileView);
+}
+
+void MainWindow::createCpuPage()
+{
+    m_cpuView = new QTreeView;
+    m_cpuView->setObjectName(QStringLiteral("cpuRegisters"));
+    m_cpuView->setModel(m_cpuModel);
+    m_cpuView->setUniformRowHeights(true);
+    m_cpuView->setAlternatingRowColors(true);
+    m_cpuView->header()->resizeSection(CpuRegisterModel::NameColumn, 88);
+    m_cpuView->header()->resizeSection(CpuRegisterModel::ValueColumn, 84);
+    connect(m_cpuView, &QTreeView::expanded, this, &MainWindow::updateWantedRegisters);
+    connect(m_cpuView, &QTreeView::collapsed, this, &MainWindow::updateWantedRegisters);
+    m_cpuPage = new QWidget(this);
+    m_cpuPage->hide();
+    auto *layout = new QVBoxLayout(m_cpuPage);
+    layout->addWidget(m_cpuView);
+}
+
+void MainWindow::showCpuPage(bool shown)
+{
+    if (shown) {
+        m_tabs->setCurrentIndex(m_tabs->addTab(m_cpuPage, tr("CPU")));
+    } else if (const int index = m_tabs->indexOf(m_cpuPage); index >= 0) {
+        m_tabs->removeTab(index);
+    }
+    updateWantedRegisters();
+}
+
+void MainWindow::updateWantedRegisters()
+{
+    using Registers = PollingWorker::Registers;
+    const Registers wanted = m_tabs->indexOf(m_cpuPage) < 0 ? Registers::None
+        : m_cpuView->isExpanded(m_cpuModel->floatGroup())   ? Registers::All
+                                                            : Registers::WithoutFloats;
+    QMetaObject::invokeMethod(m_worker, [worker = m_worker, wanted] {
+        worker->setRegisters(wanted);
+    });
 }
 
 void MainWindow::createConsoleDock()
@@ -596,7 +808,32 @@ void MainWindow::createCentralArea()
 
     m_splitter = new QSplitter(Qt::Vertical);
     m_splitter->setChildrenCollapsible(false);
-    m_splitter->addWidget(group);
+    m_sourcePanel = new SourcePanel(*m_breakpointModel);
+    m_sourcePanel->setObjectName(QStringLiteral("sourcePanel"));
+    m_sourcePanel->hide();
+    connect(m_sourcePanel, &SourcePanel::assemblyShown, this, &MainWindow::showCpuPage);
+    connect(m_sourcePanel, &SourcePanel::ownWindowRequested, this, &MainWindow::setSourceWindow);
+    connect(m_sourcePanel, &SourcePanel::breakpointClicked, this, &MainWindow::toggleBreakpoint);
+    connect(m_sourcePanel, &SourcePanel::breakpointSwitchRequested, this,
+            &MainWindow::switchBreakpoint);
+    connect(m_sourcePanel, &SourcePanel::allBreakpointsRequested, this,
+            &MainWindow::turnAllBreakpointsOn);
+    connect(m_breakpointModel, &BreakpointModel::changed, this, &MainWindow::sendBreakpoints);
+    connect(m_sourcePanel, &SourcePanel::fileShown, this, [this](const QString &path) {
+        const QModelIndex index = m_fileFilter->mapFromSource(m_fileModel->indexOf(path));
+        // Not in a closed folder, which would open it.
+        if (index.isValid() && m_fileView->isExpanded(index.parent())) {
+            m_fileView->setCurrentIndex(index);
+        } else {
+            m_fileView->clearSelection();
+        }
+    });
+    m_sourceSplitter = new QSplitter(Qt::Horizontal);
+    m_sourceSplitter->setChildrenCollapsible(false);
+    m_sourceSplitter->addWidget(m_sourcePanel);
+    m_sourceSplitter->addWidget(group);
+    m_sourceSplitter->setSizes({550, 450});
+    m_splitter->addWidget(m_sourceSplitter);
     m_splitter->addWidget(m_plotPanel);
     m_splitter->setSizes({500, 400});
     auto *central = new QWidget;
@@ -607,6 +844,13 @@ void MainWindow::createCentralArea()
     m_stateLabel = new QLabel;
     m_rateLabel = new QLabel;
     statusBar()->addWidget(m_stateLabel);
+    m_cpuLabel = new QLabel;
+    m_cpuLabel->setObjectName(QStringLiteral("cpuState"));
+    connect(m_cpuLabel, &QLabel::linkActivated, this, [this] {
+        showSource();
+        m_sourcePanel->returnToHeldLine();
+    });
+    statusBar()->addWidget(m_cpuLabel);
     statusBar()->addPermanentWidget(m_rateLabel);
 }
 
@@ -617,6 +861,34 @@ void MainWindow::startWorker()
     connect(&m_workerThread, &QThread::finished, m_worker, &QObject::deleteLater);
     connect(m_worker, &PollingWorker::stateChanged, this, &MainWindow::showState);
     connect(m_worker, &PollingWorker::linkLost, this, &MainWindow::showLinkLoss);
+    connect(m_worker, &PollingWorker::cpuStateChanged, this, &MainWindow::showCpuState);
+    connect(m_worker, &PollingWorker::cpuHeldAt, this, &MainWindow::showPlace);
+    connect(m_worker, &PollingWorker::registersRead, m_cpuModel, &CpuRegisterModel::setRegisters);
+    connect(m_worker, &PollingWorker::breakpointCapacityFound, this, [this](int count) {
+        m_breakpointCapacity = count;
+        m_sourcePanel->setBreakpointCapacity(count);
+        if (m_breakpointModel->rowCount() > 0) {
+            log(LogLevel::Info, tr("Your breakpoints are off, so that nothing stops by surprise. "
+                                   "Click one to turn it on."));
+        }
+    });
+    connect(m_worker, &PollingWorker::breakpointsFailed, this, [this](ProbeStatus status) {
+        m_sentBreakpoints.clear();
+        m_breakpointModel->turnAllOff();
+        if (!IProbe::isConnectionError(status)) {
+            log(LogLevel::Error, tr("The target did not accept the breakpoints. All are off."));
+        }
+    });
+    connect(m_worker, &PollingWorker::cpuFailed, this, &MainWindow::showCpuError);
+    connect(m_worker, &PollingWorker::stepFailed, this, &MainWindow::showStepProblem);
+    connect(m_worker, &PollingWorker::cpuWasReset, this, [this] {
+        log(LogLevel::Warning, tr("The target was reset, by a watchdog, its reset button or its "
+                                  "own program."));
+    });
+    connect(m_worker, &PollingWorker::cpuLeftHeld, this, [this] {
+        log(LogLevel::Error, tr("The processor may still be halted or have breakpoints, it could not "
+                                "be reached. Switch the board off and on, or connect again."));
+    });
     connect(m_worker, &PollingWorker::readsRepeated, this, [this](int count) {
         log(LogLevel::Warning,
             (count == 1 ? tr("A read from the target was damaged and repeated.")
@@ -665,8 +937,31 @@ void MainWindow::showSymbols(const std::shared_ptr<const ElfSymbols> &symbols, b
         saveProgram(); // the one before
         m_program.clear();
         m_watchModel->clear();
+        m_sourcePanel->setProgram(file.absoluteFilePath());
+        m_breakpointModel->removeAll();
+    } else {
+        m_sourcePanel->clearHeldLine(); // the target has the old program
+        m_sourcePanel->reload();
     }
     m_symbols = symbols;
+    m_sourcePanel->setSymbols(symbols);
+    m_cpuModel->setSymbols(symbols);
+    m_fileModel->setFiles(symbols->sourceFiles(), symbols->functions());
+    const bool hadBreakpoints = m_breakpointModel->onCount() > 0;
+    if (const int removed = m_breakpointModel->setSymbols(symbols); removed > 0) {
+        log(LogLevel::Warning,
+            tr("%1 breakpoints were removed, their lines have no code any more.").arg(removed));
+    }
+    if (hadBreakpoints) {
+        log(LogLevel::Info, tr("The breakpoints were turned off, the target has the old program."));
+    }
+    m_fileView->expand(m_fileFilter->mapFromSource(m_fileModel->mainFolder()));
+    const bool hasFiles = !symbols->sourceFiles().empty();
+    if (hasFiles && m_tabs->indexOf(m_filePage) < 0) {
+        m_tabs->addTab(m_filePage, tr("Files"));
+    } else if (!hasFiles) {
+        m_tabs->removeTab(m_tabs->indexOf(m_filePage));
+    }
     m_symbolModel->setSymbols(symbols);
     m_watchModel->setSymbols(watchSymbols());
     m_chipEdit->setEnabled(true);
@@ -677,7 +972,8 @@ void MainWindow::showSymbols(const std::shared_ptr<const ElfSymbols> &symbols, b
 
     m_elfPath->setText(file.fileName());
     m_elfPath->setToolTip(QDir::toNativeSeparators(file.absoluteFilePath()));
-    m_elfInfo->setText(tr("%1 variables, reloads after every build").arg(count));
+    m_variableText = tr("%1 variables").arg(count);
+    showProjectInfo();
     if (reloaded) {
         log(LogLevel::Info, tr("%1 was rebuilt, addresses updated.").arg(file.fileName()));
     } else {
@@ -748,6 +1044,32 @@ void MainWindow::setPlotWindow(bool ownWindow)
     m_plotPanel->setVisible(!m_watchModel->plottedSeries().empty());
 }
 
+void MainWindow::setSourceWindow(bool ownWindow)
+{
+    if (ownWindow) {
+        m_sourceSplitterState = m_sourceSplitter->saveState();
+        m_sourcePanel->setParent(this, Qt::Window);
+        m_sourcePanel->setWindowTitle(tr("Source - %1").arg(QApplication::applicationName()));
+        if (!m_sourcePanel->restoreGeometry(m_sourceWindowGeometry)) {
+            m_sourcePanel->resize(1200, 800);
+        }
+    } else {
+        m_sourceWindowGeometry = m_sourcePanel->saveGeometry();
+        m_sourceSplitter->insertWidget(0, m_sourcePanel);
+        m_sourceSplitter->restoreState(m_sourceSplitterState);
+    }
+    m_sourcePanel->setVisible(m_sourceAction->isChecked());
+}
+
+void MainWindow::showSource()
+{
+    m_sourceAction->setChecked(true);
+    if (m_sourcePanel->isWindow()) {
+        m_sourcePanel->setWindowState(m_sourcePanel->windowState() & ~Qt::WindowMinimized);
+        m_sourcePanel->raise();
+    }
+}
+
 void MainWindow::useChips(const QString &folder)
 {
     const QString shown = QDir::toNativeSeparators(QDir::cleanPath(folder));
@@ -798,10 +1120,20 @@ void MainWindow::chooseChip(const QString &chip)
 
 void MainWindow::showUnknownChip(const QString &chip)
 {
-    m_chipInfo->setText(m_chips.chips().empty()
-                            ? tr("There are no chip files")
-                            : tr("%1 is not in the list").arg(chip));
-    m_chipInfo->show();
+    m_chipText = m_chips.chips().empty() ? tr("There are no chip files")
+                                         : tr("%1 is not in the list").arg(chip);
+    showProjectInfo();
+}
+
+void MainWindow::showProjectInfo()
+{
+    const QString text = m_chipText.isEmpty()
+        ? m_variableText
+        : m_variableText + QStringLiteral(" \u00B7 ") + m_chipText;
+    m_projectInfo->setText(text);
+    m_projectInfo->setToolTip(m_symbols ? text + QLatin1Char('\n')
+                                      + tr("The file is loaded again after every build.")
+                                        : text);
 }
 
 void MainWindow::showRegisters()
@@ -810,24 +1142,25 @@ void MainWindow::showRegisters()
     m_registerModel->setPeripherals(m_peripherals);
     const bool hasRegisters = !m_peripherals->empty();
     if (hasRegisters && m_tabs->indexOf(m_registerPage) < 0) {
-        m_tabs->addTab(m_registerPage, tr("Registers"));
+        m_tabs->insertTab(1, m_registerPage, tr("Registers"));
     } else if (!hasRegisters) {
         m_tabs->removeTab(m_tabs->indexOf(m_registerPage));
     }
 
     const QString name = m_chipEdit->text();
-    m_chipInfo->setVisible(!m_chip.isEmpty());
+    m_chipText.clear();
     if (hasRegisters) {
-        m_chipInfo->setText(tr("%1 peripherals").arg(m_peripherals->size()));
+        m_chipText = tr("%1 peripherals").arg(m_peripherals->size());
         log(LogLevel::Info, tr("Registers of %1 loaded, %2 peripherals.")
                                 .arg(name)
                                 .arg(m_peripherals->size()));
     } else if (!m_chip.isEmpty() && !m_chips.find(m_chip)) {
         showUnknownChip(m_chip); // saved by a version with other chips
     } else if (!m_chip.isEmpty()) {
-        m_chipInfo->setText(tr("No registers found"));
+        m_chipText = tr("No registers found");
         log(LogLevel::Warning, tr("%1 does not describe any registers.").arg(name));
     }
+    showProjectInfo();
 
     if (m_symbols) {
         m_watchModel->setSymbols(watchSymbols());
@@ -901,6 +1234,7 @@ void MainWindow::showProbes(const std::vector<ProbeInfo> &probes)
 
 void MainWindow::showConnectError(ProbeStatus status)
 {
+    m_holdingAllowed = false;
     QString text;
     switch (status) {
     case ProbeStatus::NoTarget:
@@ -978,19 +1312,36 @@ ProbeFactory MainWindow::probeFactory() const
                                          last.address + last.size
                                              - peripheral.registers.front().address}});
         }
-        return std::make_unique<MockProbe>(regions, movingValues(*symbols));
+        auto probe = std::make_unique<MockProbe>(regions, movingValues(*symbols));
+        probe->setPlaces(codePlaces(*symbols));
+        return probe;
     };
 }
 
-void MainWindow::connectProbe()
+void MainWindow::connectAsChosen()
+{
+    const auto wanted = static_cast<CpuState>(m_onConnectBox->currentData().toInt());
+    if (wanted == CpuState::Running) {
+        connectProbe();
+        return;
+    }
+    askToHold(wanted == CpuState::Paused ? tr("Connect and pause") : tr("Connect and stop"),
+              [this, wanted] {
+                  connectProbe(wanted);
+                  m_holdingAllowed = true; // for this connection
+              });
+}
+
+void MainWindow::connectProbe(CpuState wanted)
 {
     m_lastProbe = m_probeBox->currentText();
     QMetaObject::invokeMethod(m_worker, [worker = m_worker, interval = samplingInterval(),
-                                         factory = probeFactory(), program = expectedProgram()] {
+                                         factory = probeFactory(), program = expectedProgram(),
+                                         wanted] {
         worker->setInterval(interval);
         worker->stop(); // a comparison belongs to the new connection
         worker->setProgram(program);
-        worker->start(factory);
+        worker->start(factory, wanted);
     });
 }
 
@@ -1009,12 +1360,298 @@ void MainWindow::showLinkLoss(ProbeStatus reason)
         break;
     }
     log(LogLevel::Error, tr("Connection lost, %1. Trying again.").arg(text));
+    if (m_cpuState == CpuState::Paused || m_cpuState == CpuState::Stopped) {
+        log(LogLevel::Warning, tr("The processor was halted and stays so until the connection is "
+                                  "back or the board is reset."));
+    }
+}
+
+void MainWindow::holdCpu(CpuState wanted)
+{
+    const bool isPause = wanted == CpuState::Paused;
+    askToHold(isPause ? m_pauseAction->text() : m_stopAction->text(), [this, isPause] {
+        QMetaObject::invokeMethod(m_worker, isPause ? &PollingWorker::pauseCpu
+                                                    : &PollingWorker::stopCpu);
+    });
+}
+
+void MainWindow::stepCpu(StepKind kind)
+{
+    if (m_sourcePanel->isAssemblyActive()) {
+        kind = kind == StepKind::Over ? StepKind::OverInstruction
+            : kind == StepKind::Into  ? StepKind::IntoInstruction
+                                      : kind;
+    }
+    // Asked, too, because the program runs for a moment.
+    askToHold(tr("Step"), [this, kind] {
+        if (m_symbols) {
+            QMetaObject::invokeMethod(m_worker, [worker = m_worker, kind, symbols = m_symbols] {
+                worker->stepCpu(kind, symbols);
+            });
+        }
+    });
+}
+
+void MainWindow::showStepProblem(CpuStepper::State reason)
+{
+    switch (reason) {
+    case CpuStepper::State::NoBreakpoint:
+        log(LogLevel::Warning, tr("This step needs a free breakpoint of the target. Turn one off."));
+        break;
+    case CpuStepper::State::NoCaller:
+        log(LogLevel::Warning, tr("It is not known where this function was called."));
+        break;
+    default:
+        log(LogLevel::Error, tr("The step could not be finished."));
+        break;
+    }
+}
+
+void MainWindow::askToHold(const QString &actionText, const std::function<void()> &action)
+{
+    if (m_holdingAllowed || !m_warnAction->isChecked()) {
+        action();
+        return;
+    }
+    // Where the user is, which can be the window of the source on another screen.
+    QWidget *parent = this;
+    if (m_sourcePanel->isWindow() && m_sourcePanel->isActiveWindow()) {
+        parent = m_sourcePanel;
+    }
+    auto *question = new QMessageBox(QMessageBox::Warning, tr("The program will be held"),
+                                     tr("The code in the target will stand still, also its control "
+                                        "loops and protections."),
+                                     QMessageBox::Cancel, parent);
+    question->setObjectName(QStringLiteral("holdQuestion"));
+    question->setAttribute(Qt::WA_DeleteOnClose);
+    question->setInformativeText(
+        tr("Pause, or a breakpoint: outputs keep their level, and a running PWM goes on.\n"
+           "Stop: the chip is reset, and its pins are as after switching on.\n\n"
+           "Is it safe for everything that is connected, such as a motor or a power stage? "
+           "This is asked once per connection."));
+    QPushButton *yes = question->addButton(actionText, QMessageBox::AcceptRole);
+    question->setDefaultButton(QMessageBox::Cancel);
+    auto *never = new QCheckBox(tr("Do not show this again"));
+    never->setToolTip(tr("The menu Target turns it on again"));
+    question->setCheckBox(never);
+    connect(yes, &QPushButton::clicked, this, [this, action, never] {
+        if (never->isChecked()) {
+            m_warnAction->setChecked(false);
+        }
+        m_holdingAllowed = m_state == PollingWorker::State::Connected;
+        action();
+    });
+    question->open();
+}
+
+void MainWindow::toggleBreakpoint(const QString &path, int line)
+{
+    const int row = m_breakpointModel->find(path, line);
+    const bool isConnected = m_breakpointCapacity.has_value();
+    if (row >= 0
+        && (!isConnected
+            || m_breakpointModel->breakpoints()[static_cast<std::size_t>(row)].isOn)) {
+        m_breakpointModel->remove(row);
+    } else if (isConnected) {
+        switchBreakpoint(path, line, true);
+    } else {
+        m_breakpointModel->set(path, line, false);
+        log(LogLevel::Info,
+            tr("The breakpoint is off until you connect and click it, or turn it on in the list."));
+    }
+}
+
+void MainWindow::switchBreakpoint(const QString &path, int line, bool on)
+{
+    if (!on) {
+        m_breakpointModel->set(path, line, false);
+        return;
+    }
+    if (!m_breakpointCapacity) {
+        log(LogLevel::Info, tr("Breakpoints can be turned on after connecting."));
+        return;
+    }
+    if (m_breakpointModel->onCount() >= *m_breakpointCapacity) {
+        m_breakpointModel->set(path, line, false);
+        log(LogLevel::Warning,
+            *m_breakpointCapacity == 0
+                ? tr("This target has no breakpoints.")
+                : tr("All %1 breakpoints of the target are in use. Turn one off first.")
+                      .arg(*m_breakpointCapacity));
+        return;
+    }
+    askToHold(tr("Set breakpoint"),
+              // The connection may be gone when the question is answered.
+              [this, path, line] {
+                  m_breakpointModel->set(path, line, m_breakpointCapacity.has_value());
+              });
+}
+
+void MainWindow::turnAllBreakpointsOn()
+{
+    if (!m_breakpointCapacity) {
+        log(LogLevel::Info, tr("Breakpoints can be turned on after connecting."));
+        return;
+    }
+    askToHold(tr("Turn on"), [this, capacity = *m_breakpointCapacity] {
+        if (!m_breakpointCapacity) {
+            return; // the connection was lost during the question
+        }
+        const std::vector<BreakpointModel::Breakpoint> all = m_breakpointModel->breakpoints();
+        for (const BreakpointModel::Breakpoint &breakpoint : all) {
+            if (breakpoint.isOn) {
+                continue;
+            }
+            if (m_breakpointModel->onCount() >= capacity) {
+                log(LogLevel::Warning,
+                    tr("The target has only %1 breakpoints, the others stay off.").arg(capacity));
+                break;
+            }
+            m_breakpointModel->set(breakpoint.path, breakpoint.line, true);
+        }
+    });
+}
+
+void MainWindow::sendBreakpoints()
+{
+    if (m_state != PollingWorker::State::Connected) {
+        return;
+    }
+    std::vector<quint32> addresses = m_breakpointModel->addresses();
+    if (addresses != m_sentBreakpoints) {
+        m_sentBreakpoints = addresses;
+        QMetaObject::invokeMethod(m_worker, [worker = m_worker, addresses] {
+            worker->setBreakpoints(addresses);
+        });
+    }
+}
+
+void MainWindow::showCpuState(CpuState state)
+{
+    const CpuState before = std::exchange(m_cpuState, state);
+    QString text;
+    QColor color;
+    switch (state) {
+    case CpuState::Unknown:
+        break;
+    case CpuState::Running:
+        text = tr("Running");
+        color = theme::Good;
+        if (before != CpuState::Unknown) {
+            log(LogLevel::Info, tr("The program in the target is running."));
+        }
+        break;
+    case CpuState::Paused:
+        text = tr("Paused");
+        color = theme::Warning;
+        if (before == CpuState::Unknown) {
+            log(LogLevel::Warning, tr("The processor is halted. Resume lets it go on."));
+        } else {
+            log(LogLevel::Info, tr("The program in the target is paused."));
+        }
+        break;
+    case CpuState::Stopped:
+        text = tr("Stopped at the beginning");
+        color = theme::Error;
+        log(LogLevel::Info, tr("The chip was reset and waits at the beginning of its program."));
+        break;
+    }
+    m_cpuLabel->setText(QStringLiteral("<b style=\"color:%1\">%2</b>").arg(color.name(), text));
+    m_cpuLabel->setToolTip({});
+    if (state != CpuState::Paused) {
+        m_sourcePanel->clearHeldLine();
+    }
+    if (state == CpuState::Unknown) {
+        m_cpuModel->clear();
+    } else if (state == CpuState::Running) {
+        m_cpuModel->setCurrent(false);
+    }
+    m_startAction->setText(state == CpuState::Paused ? tr("Resume") : tr("Start"));
+    m_startAction->setToolTip(state == CpuState::Paused
+                                  ? tr("Go on where the program was paused")
+                                  : tr("Run the program from its beginning"));
+    updateControls();
+}
+
+void MainWindow::showPlace(quint32 address)
+{
+    if (m_cpuState == CpuState::Paused || m_cpuState == CpuState::Stopped) {
+        m_sourcePanel->showHeldAddress(address);
+    }
+    // At the beginning there is only the startup code.
+    if (m_cpuState != CpuState::Paused) {
+        return;
+    }
+    // Line 0: the code has no debug information, as many libraries.
+    const SourceLocation location
+        = m_symbols ? m_symbols->locationOf(address).value_or(SourceLocation{}) : SourceLocation{};
+    const int line = static_cast<int>(location.line);
+    const QString path = line > 0
+        ? QString::fromStdString(m_symbols->sourceFiles().at(location.file))
+        : QString();
+    const QString place = line > 0 ? QStringLiteral("%1:%2")
+                                         .arg(path.mid(path.lastIndexOf(QLatin1Char('/')) + 1))
+                                         .arg(line)
+                                   : tr("%1, no source").arg(hexAddress(address));
+    const bool isBreakpoint
+        = std::find(m_sentBreakpoints.begin(), m_sentBreakpoints.end(), address)
+        != m_sentBreakpoints.end();
+    const QString text
+        = (isBreakpoint ? tr("Breakpoint at %1") : tr("Paused at %1")).arg(place.toHtmlEscaped());
+    // A click shows the line.
+    m_cpuLabel->setText(
+        QStringLiteral("<b style=\"color:%1\">%2</b>")
+            .arg(theme::Warning.name(),
+                 line > 0 ? QStringLiteral("<a href=\"source\" style=\"color:%1\">%2</a>")
+                                .arg(theme::Warning.name(), text)
+                          : text));
+    m_cpuLabel->setToolTip(line > 0 ? tr("Show this line in the source code") : QString());
+    if (line > 0) {
+        // Only the user opens the panel: a layout that changes by itself disturbs.
+        m_sourcePanel->showHeldLine(path, line);
+        m_sourcePanel->showHeldAddress(address);
+    }
+}
+
+void MainWindow::showCpuError(CpuState wanted, ProbeStatus status)
+{
+    const QString reason = IProbe::isConnectionError(status) ? tr("The connection was lost.")
+        : status == ProbeStatus::Ok                          ? tr("The target did not react.")
+                                    : tr("The target rejected the access.");
+    QString text;
+    switch (wanted) {
+    case CpuState::Running:
+        text = tr("The program could not be started.");
+        break;
+    case CpuState::Paused:
+        text = tr("The program could not be paused.");
+        break;
+    default:
+        text = tr("The chip could not be reset and held at the beginning of its program.");
+        break;
+    }
+    log(LogLevel::Error, text + QLatin1Char(' ') + reason);
 }
 
 void MainWindow::showState(PollingWorker::State state)
 {
     const bool changed = state != m_state;
     m_state = state;
+    if (state != PollingWorker::State::Connected) {
+        // They are removed from the target, too.
+        const bool hadBreakpoints = m_breakpointModel->onCount() > 0;
+        m_sentBreakpoints.clear();
+        m_breakpointModel->turnAllOff();
+        m_breakpointCapacity.reset();
+        m_sourcePanel->setBreakpointCapacity(std::nullopt);
+        if (hadBreakpoints && state == PollingWorker::State::Reconnecting) {
+            log(LogLevel::Warning, tr("Breakpoints can still be set in the target until the "
+                                      "connection is back. Then they are off."));
+        }
+    }
+    if (state == PollingWorker::State::Disconnected) {
+        m_holdingAllowed = false; // the next target may be another one
+    }
 
     QString text;
     QColor color;
@@ -1025,10 +1662,10 @@ void MainWindow::showState(PollingWorker::State state)
         break;
     case PollingWorker::State::Connected:
         text = tr("Connected to %1").arg(m_probeBox->currentText());
-        if (m_pauseAction->isChecked()) {
-            text += tr(", paused");
+        if (m_pauseReadingAction->isChecked()) {
+            text += tr(", reading paused");
         }
-        color = m_pauseAction->isChecked() ? theme::Warning : theme::Good;
+        color = m_pauseReadingAction->isChecked() ? theme::Warning : theme::Good;
         break;
     case PollingWorker::State::Reconnecting:
         text = tr("Connection lost, trying again");
@@ -1042,7 +1679,7 @@ void MainWindow::showState(PollingWorker::State state)
         log(LogLevel::Info, text + QLatin1Char('.'));
     }
 
-    const bool live = state == PollingWorker::State::Connected && !m_pauseAction->isChecked();
+    const bool live = state == PollingWorker::State::Connected && !m_pauseReadingAction->isChecked();
     if (!live) {
         m_plotPanel->breakLines();
     }
@@ -1055,8 +1692,19 @@ void MainWindow::updateControls()
     const bool disconnected = m_state == PollingWorker::State::Disconnected;
     m_connectAction->setEnabled(disconnected);
     m_disconnectAction->setEnabled(!disconnected);
+    const bool connected = m_state == PollingWorker::State::Connected;
+    const bool running = m_cpuState == CpuState::Running;
+    const bool paused = m_cpuState == CpuState::Paused;
+    const bool stopped = m_cpuState == CpuState::Stopped;
+    m_startAction->setEnabled(connected && (paused || stopped));
+    m_pauseAction->setEnabled(connected && running);
+    m_stopAction->setEnabled(connected && (running || paused));
+    for (QAction *action : std::as_const(m_stepActions)) {
+        action->setEnabled(connected && (paused || stopped));
+    }
     m_probeBox->setEnabled(disconnected);
     m_findButton->setEnabled(disconnected);
+    m_onConnectBox->setEnabled(disconnected);
     m_speedBox->setEnabled(disconnected && !isMockSelected());
 }
 

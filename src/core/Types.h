@@ -86,6 +86,26 @@ struct SourceLocation
     bool operator==(const SourceLocation &) const = default;
 };
 
+struct Function
+{
+    std::string name{}; // with its namespace and class
+    SourceLocation location{};
+};
+
+// From the symbol table of the program.
+struct CodeSymbol
+{
+    enum class Kind {
+        Code, // instructions start here
+        Data, // constants between the functions start here
+        Function,
+    };
+    std::uint32_t address = 0;
+    Kind kind = Kind::Function;
+    std::string name{}; // of a function
+    std::uint32_t size = 0; // the same; 0 if it is not known
+};
+
 struct LineMapping
 {
     SourceLocation location{};

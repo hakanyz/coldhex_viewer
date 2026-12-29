@@ -143,7 +143,7 @@ WatchView::WatchView(QWidget *parent)
     setAlternatingRowColors(true);
     setUniformRowHeights(true);
     setSelectionMode(ExtendedSelection);
-    setEditTriggers(DoubleClicked | EditKeyPressed);
+    setEditTriggers(DoubleClicked); // not with F2, which disconnects
     setExpandsOnDoubleClick(false);
     setItemDelegate(new WatchDelegate(this));
     setMouseTracking(true);

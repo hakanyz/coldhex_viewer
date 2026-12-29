@@ -24,6 +24,7 @@ constexpr std::uint32_t MaxPadding = 1024;
 constexpr std::uint32_t MaxRegionSize = 64 * 1024 * 1024;
 
 constexpr auto MoveInterval = std::chrono::milliseconds(100);
+constexpr auto BreakpointDelay = std::chrono::milliseconds(300);
 
 bool isFpComp(std::uint32_t address)
 {
@@ -64,6 +65,7 @@ MockProbe::MockProbe(const std::vector<MemoryRegion> &regions,
         std::copy(region->data.begin(), region->data.end(),
                   ram.bytes.begin() + (region->range.address - ram.base));
     }
+    m_initialRam = m_ram;
 }
 
 ProbeStatus MockProbe::connect()
@@ -93,11 +95,36 @@ void MockProbe::setLinkBroken(bool broken)
     }
 }
 
+void MockProbe::setPlaces(std::vector<std::uint32_t> addresses)
+{
+    m_places = std::move(addresses);
+    m_nextPlace = 0;
+}
+
+void MockProbe::resetTarget()
+{
+    m_ram = m_initialRam;
+    // The second word of the vector table; bit 0 only tells that it is Thumb code.
+    m_programCounter = 0;
+    if (m_ram.front().bytes.size() >= 8
+        && readWord(m_ram.front().base + 4, m_programCounter) == ProbeStatus::Ok) {
+        m_programCounter &= ~1u;
+    }
+    m_moveCount = 0;
+    m_wasReset = true;
+    // C_DEBUGEN and DEMCR survive, C_HALT does not.
+    m_dhcsr &= dhcsr::CDebugEn;
+    if (m_dhcsr && (m_demcr & demcr::VcCoreReset)) {
+        m_dhcsr |= dhcsr::CHalt | dhcsr::SHalt;
+    }
+}
+
 ProbeStatus MockProbe::readMem32(std::uint32_t address, std::span<std::uint32_t> words)
 {
     if (const ProbeStatus status = checkAccess(address, 4); status != ProbeStatus::Ok) {
         return status;
     }
+    reachBreakpoint();
     moveValues();
     for (std::uint32_t &word : words) {
         if (const ProbeStatus status = readWord(address, word); status != ProbeStatus::Ok) {
@@ -125,16 +152,37 @@ ProbeStatus MockProbe::writeMem32(std::uint32_t address, std::uint32_t value)
     }
     if (address == dhcsr::Address) {
         writeDhcsr(value);
+        updateBreakpoints();
+        return ProbeStatus::Ok;
+    }
+    if (address == dcrsr::Address) {
+        if ((m_dhcsr & dhcsr::SHalt) && value == dcrsr::ProgramCounter) {
+            m_registerData = m_programCounter;
+        } else {
+            m_registerData = 0;
+        }
+        return ProbeStatus::Ok;
+    }
+    if (address == demcr::Address) {
+        m_demcr = value;
+        return ProbeStatus::Ok;
+    }
+    if (address == aircr::Address) {
+        if ((value & aircr::KeyMask) == aircr::Key && (value & aircr::SysResetReq)) {
+            resetTarget();
+        }
         return ProbeStatus::Ok;
     }
     if (address == fpb::CtrlAddress) {
         if (value & fpb::CtrlKey) {
             m_fpbEnabled = (value & fpb::CtrlEnable) != 0;
         }
+        updateBreakpoints();
         return ProbeStatus::Ok;
     }
     if (isFpComp(address)) {
         m_fpComp[(address - fpb::Comp0Address) / 4] = value & FpCompMask;
+        updateBreakpoints();
         return ProbeStatus::Ok;
     }
     return writeRam(address, value, 4);
@@ -182,7 +230,16 @@ ProbeStatus MockProbe::readWord(std::uint32_t address, std::uint32_t &value)
 {
     if (address == dhcsr::Address) {
         // Core register transfers complete at once, so S_REGRDY is always set.
-        value = m_dhcsr | dhcsr::SRegRdy;
+        value = m_dhcsr | dhcsr::SRegRdy | (m_wasReset ? dhcsr::SResetSt : 0);
+        m_wasReset = false;
+        return ProbeStatus::Ok;
+    }
+    if (address == dcrsr::DataAddress) {
+        value = m_registerData;
+        return ProbeStatus::Ok;
+    }
+    if (address == demcr::Address) {
+        value = m_demcr;
         return ProbeStatus::Ok;
     }
     if (address == cpuid::Address) {
@@ -225,14 +282,63 @@ void MockProbe::writeDhcsr(std::uint32_t value)
     // Stepping runs one instruction and halts again. No code is executed here,
     // so the core is already back in the halted state.
     const bool stepped = wasHalted && (value & dhcsr::CStep);
+    if (stepped && !(value & dhcsr::CHalt)) {
+        // Some instructions have 32 bits.
+        const std::uint8_t *code = ramAt(m_programCounter, 2);
+        m_programCounter += code && (code[1] >> 3) >= 0x1D ? 4 : 2;
+    }
+    const std::vector<std::uint32_t> places = breakpoints();
+    if (wasHalted && !(value & dhcsr::CHalt)
+        && std::find(places.begin(), places.end(), m_programCounter) != places.end()) {
+        // It is still at a breakpoint, so it halts again at once.
+        m_dhcsr |= dhcsr::CHalt | dhcsr::SHalt;
+        return;
+    }
     if ((value & dhcsr::CHalt) || stepped) {
+        m_dhcsr |= dhcsr::CHalt | dhcsr::SHalt;
+        if (!wasHalted && !m_places.empty()) {
+            m_programCounter = m_places[m_nextPlace++ % m_places.size()];
+        }
+    }
+}
+
+std::vector<std::uint32_t> MockProbe::breakpoints() const
+{
+    std::vector<std::uint32_t> result;
+    for (const std::uint32_t value : m_fpComp) {
+        if (m_fpbEnabled && (value & fpb::CompEnable)) {
+            result.push_back((value & 0x1FFFFFFC) | (value & 0x80000000 ? 2 : 0));
+        }
+    }
+    return result;
+}
+
+void MockProbe::updateBreakpoints()
+{
+    m_breakpointTime = Clock::now() + BreakpointDelay;
+    m_wasInDanger = m_wasInDanger
+        || (!breakpoints().empty() && !(m_dhcsr & dhcsr::CDebugEn));
+}
+
+void MockProbe::reachBreakpoint()
+{
+    if ((m_dhcsr & dhcsr::SHalt) || !(m_dhcsr & dhcsr::CDebugEn)
+        || Clock::now() < m_breakpointTime) {
+        return;
+    }
+    if (const std::vector<std::uint32_t> places = breakpoints(); !places.empty()) {
+        m_programCounter = places[m_nextBreakpoint++ % places.size()];
         m_dhcsr |= dhcsr::CHalt | dhcsr::SHalt;
     }
 }
 
 void MockProbe::moveValues()
 {
-    if (m_movingValues.empty() || (m_dhcsr & dhcsr::SHalt)) {
+    if (m_movingValues.empty()) {
+        return;
+    }
+    if (m_dhcsr & dhcsr::SHalt) {
+        m_lastMove = Clock::now(); // go on from here
         return;
     }
     for (const Clock::time_point now = Clock::now(); now - m_lastMove >= MoveInterval;) {

@@ -36,6 +36,28 @@ struct ValueRange
     double high = 0;
 };
 
+struct ValueStatistics
+{
+    double low = 0;
+    double high = 0;
+    double average = 0; // of the samples
+    double rms = 0;
+};
+
+// A measured time and how far it can be wrong.
+struct MeasuredTime
+{
+    double seconds = 0;
+    double uncertainty = 0;
+};
+
+// Of a signal that repeats, averages of all complete periods and pulses.
+struct SignalTiming
+{
+    std::optional<MeasuredTime> period{};
+    std::optional<MeasuredTime> pulseWidth{}; // above the middle
+};
+
 // The recorded samples of all plotted variables.
 class PlotData
 {
@@ -64,11 +86,32 @@ public:
     // The latest sample at this time; nothing before the first or in a gap.
     std::optional<double> valueAt(int seriesId, double time) const;
 
+    // Starts with the sample that is valid at `from`, so that the values at both
+    // times are always included. Nothing if there are no values.
+    std::optional<ValueStatistics> statistics(int seriesId, double from, double to) const;
+    // Between the smallest and largest value at these times, a period goes from
+    // one rise through the middle to the next. Nothing for noise, for periods of
+    // too different length, and for fewer than four samples per period.
+    SignalTiming timing(int seriesId, double from, double to) const;
+    // The average time between two samples around these times, without gaps.
+    // With several variables, the longest one.
+    std::optional<double> sampleInterval(double from, double to) const;
+
+    // All digits of an integer, but not the rounding of a float.
+    static QString valueText(double value);
+    // Not more digits than the uncertainty allows.
+    static QString uncertainText(double value, double uncertainty);
+    // Milliseconds below one second.
+    static QString durationText(double seconds, double uncertainty);
+
     // One line per time, one column per variable. Uses a point as decimal
     // separator and a comma between columns.
     QString toCsv() const;
 
 private:
+    // Starts with the sample that is valid at `from`.
+    std::span<const PlotPoint> validPoints(int seriesId, double from, double to) const;
+
     std::vector<PlotSeries> m_series;
     std::map<int, std::vector<PlotPoint>> m_points;
     std::optional<double> m_origin;

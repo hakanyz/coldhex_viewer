@@ -11,8 +11,8 @@
 #include <vector>
 
 // Virtual Cortex-M4 target, used for tests and for running without hardware.
-// It models RAM, DHCSR and the FPB registers. It does not execute code, so a
-// breakpoint can be set but is never hit.
+// It models RAM, resets, DHCSR and the FPB registers. It does not execute code, so a
+// breakpoint is simply reached after some time, and steps ignore all jumps.
 class MockProbe final : public IProbe
 {
 public:
@@ -47,6 +47,18 @@ public:
     // LinkLost until the link is restored and connect() is called again.
     void setLinkBroken(bool broken);
 
+    // Where the program can be when it is halted, one after the other. It is not
+    // executed, so somebody has to tell.
+    void setPlaces(std::vector<std::uint32_t> addresses);
+
+    // Whether there ever was a breakpoint without halting debug. Reaching it would
+    // crash the program of a real target.
+    bool wasInDanger() const { return m_wasInDanger; }
+
+    // A reset that nobody asked for, as by a watchdog. The memory gets its
+    // initial content.
+    void resetTarget();
+
 private:
     using Clock = std::chrono::steady_clock;
 
@@ -62,12 +74,25 @@ private:
     ProbeStatus readWord(std::uint32_t address, std::uint32_t &value);
     void writeDhcsr(std::uint32_t value);
     void moveValues();
+    std::vector<std::uint32_t> breakpoints() const; // the active ones
+    void updateBreakpoints(); // after a change
+    void reachBreakpoint();
 
     std::vector<Ram> m_ram; // sorted by address
+    std::vector<Ram> m_initialRam;
     std::vector<MovingValue> m_movingValues;
     Clock::time_point m_lastMove = Clock::now();
     std::uint32_t m_moveCount = 0;
     std::uint32_t m_dhcsr = 0;
+    std::uint32_t m_demcr = 0;
+    bool m_wasReset = false; // S_RESET_ST
+    std::uint32_t m_programCounter = 0;
+    std::uint32_t m_registerData = 0; // DCRDR
+    std::vector<std::uint32_t> m_places;
+    std::size_t m_nextPlace = 0;
+    Clock::time_point m_breakpointTime{}; // when the next one is reached
+    std::size_t m_nextBreakpoint = 0;
+    bool m_wasInDanger = false;
     bool m_fpbEnabled = false;
     std::array<std::uint32_t, BreakpointCount> m_fpComp{};
     bool m_connected = false;
