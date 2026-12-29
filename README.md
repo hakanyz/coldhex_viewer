@@ -8,7 +8,8 @@
 **See inside a running ARM Cortex-M, without stopping it.** ColdHex Viewer reads
 the variables and registers of your firmware over SWD while the core runs, and
 shows them in a table and in live graphs. Open the `.elf` file and connect: no
-project, no changes to the firmware and no serial port are needed.
+project, no changes to the firmware and no serial port are needed. When you want, it
+also stops the program at a breakpoint and goes through the code step by step.
 
 ![Watch list and live graphs of a running STM32F407](images/live-watch.png)
 
@@ -43,7 +44,8 @@ All pictures show real values from an STM32F407, read with a CMSIS-DAP probe.
 **Control**
 
 - Starts, pauses and stops the program in the target, only when you ask for it
-- Shows the source code and the line where the program is paused
+- Shows the source code and the line where the program is paused, with several files
+  side by side or in a window of their own
 - Stops at breakpoints in any file of the program, and goes on line by line
 - Shows the assembly of the program with its C lines, and the registers of the
   processor
@@ -73,6 +75,14 @@ one: its line is marked, the values stay as they were, and the graphs become fla
 [Source code and breakpoints](#source-code-and-breakpoints).
 
 ![A program stopped at a breakpoint, with its source code, values and graphs](images/source.png)
+
+### Down to single instructions
+
+**Assembly** shows what the compiler made of each C line. Here the program went on by
+single instructions inside line 313: the CPU tab marks the registers that the last one
+changed, and tells what the values mean.
+
+![Assembly with C lines, and the registers of the processor](images/assembly.png)
 
 ### Graphs in their own window
 
@@ -271,8 +281,8 @@ example. Many SVD files do not tell this, so add such registers with care.
 - Values larger than 32 bits and structures are read in several steps, so the
   program may change them in between.
 - Compressed debug sections (`gcc -gz`) are not supported.
-- There is no stepping from line to line, and ColdHex Viewer cannot write to the
-  Flash of the target.
+- ColdHex Viewer cannot write to the Flash of the target.
+- Local variables of functions and the call stack are not shown.
 - Breakpoints are only possible in Flash on a Cortex-M0, M3 and M4.
 
 ## Build from source
