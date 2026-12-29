@@ -90,6 +90,45 @@ CpuControl::Address CpuControl::programCounter()
     return readRegister(dcrsr::ProgramCounter);
 }
 
+CpuControl::AllRegisters CpuControl::readRegisters(bool withFloats)
+{
+    AllRegisters result;
+    CpuRegisters values;
+    bool isHalted = true;
+    const auto read = [&](std::uint32_t number, std::uint32_t &value) {
+        if (result.status == ProbeStatus::Ok && isHalted) {
+            const Address place = readRegister(number);
+            result.status = place.status;
+            isHalted = place.value.has_value();
+            value = place.value.value_or(0);
+        }
+    };
+    for (std::uint32_t i = 0; i < values.general.size(); ++i) {
+        read(i, values.general[i]);
+    }
+    read(dcrsr::ProgramStatus, values.status);
+    read(dcrsr::MainStackPointer, values.mainStack);
+    read(dcrsr::ProcessStackPointer, values.processStack);
+    read(dcrsr::Special, values.special);
+    std::uint32_t features = 0;
+    if (withFloats && result.status == ProbeStatus::Ok && isHalted) {
+        const ProbeStatus status = readWord(mvfr0::Address, features);
+        result.status = IProbe::isConnectionError(status) ? status : ProbeStatus::Ok;
+        features = status == ProbeStatus::Ok ? features : 0;
+    }
+    if (features != 0) {
+        values.floats.resize(33);
+        for (std::uint32_t i = 0; i < 32; ++i) {
+            read(dcrsr::FirstFloat + i, values.floats[i]);
+        }
+        read(dcrsr::FloatStatus, values.floats[32]);
+    }
+    if (result.status == ProbeStatus::Ok && isHalted) {
+        result.values = std::move(values);
+    }
+    return result;
+}
+
 CpuControl::Address CpuControl::readRegister(std::uint32_t number)
 {
     std::uint32_t value = 0;

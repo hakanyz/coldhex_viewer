@@ -1,4 +1,6 @@
 #include "core/ElfSymbolParser.h"
+#include "ui/AssemblyModel.h"
+#include "ui/AssemblyView.h"
 #include "ui/BreakpointModel.h"
 #include "ui/CodeView.h"
 #include "ui/MainWindow.h"
@@ -65,6 +67,9 @@ private slots:
     void windowListsBreakpoints();
     void windowFindsFunctions();
     void windowSteps();
+    void windowShowsAssembly();
+    void windowRemembersAssembly();
+    void panelMovesAssembly();
 
 private:
     QString path(const QString &name) const { return m_dir->filePath(name); }
@@ -102,6 +107,9 @@ private:
             for (const SourcePage *page : part->pages()) {
                 names.append(QFileInfo(page->recordedPath()).fileName()
                              + (page == part->currentPage() ? "*" : ""));
+            }
+            if (part->assembly()) {
+                names.append(part->isAssemblyInFront() ? "Assembly*" : "Assembly");
             }
             result.append(names.join(' '));
         }
@@ -1096,6 +1104,140 @@ void TestSource::windowSteps()
     window.action("Resume")->trigger();
     QTRY_VERIFY(window.cpuText().contains("Running"));
     QVERIFY(!window.action("Step over")->isEnabled());
+}
+
+void TestSource::windowShowsAssembly()
+{
+    Window window;
+    window.begin();
+    window.action("Source")->trigger();
+    auto *panel = window.findChild<SourcePanel *>();
+    auto *button = window.findChild<QToolButton *>("assemblyButton");
+    auto *view = window.findChild<AssemblyView *>();
+    auto *tabs = window.findChild<QTreeView *>("symbols")->parentWidget()->parentWidget()
+                     ->parentWidget();
+    const auto *left = qobject_cast<QTabWidget *>(tabs);
+    QVERIFY(left);
+    const int before = left->count();
+    panel->openFile("sample.c");
+
+    button->click();
+    QCOMPARE(shownParts(*panel), (QStringList{"sample.c Assembly*"}));
+    QVERIFY(view->isVisible());
+    QVERIFY(view->model()->rowCount() > 20);
+    QCOMPARE(left->count(), before + 1);
+    QCOMPARE(left->tabText(left->currentIndex()), "CPU");
+    auto *registers = window.findChild<QTreeView *>("cpuRegisters");
+    QVERIFY(registers->model()->index(0, 1).data().toString().isEmpty()); // it runs
+
+    // Paused, the machine code stays in front, and steps are single instructions.
+    window.action("Pause")->trigger();
+    QTRY_VERIFY(window.cpuText().contains("Paused at"));
+    QTRY_VERIFY(!registers->model()->index(0, 1).data().toString().isEmpty());
+    QCOMPARE(shownParts(*panel), (QStringList{"sample.c Assembly*"}));
+    QVERIFY(view->heldAddress());
+    const quint32 first = *view->heldAddress();
+    QVERIFY(view->currentIndex().isValid());
+    window.action("Step into")->trigger();
+    QTRY_VERIFY(view->heldAddress() != first);
+    QVERIFY(*view->heldAddress() - first <= 4);
+    QTRY_COMPARE(registers->model()->index(0, 1).data().toString().toUInt(nullptr, 16),
+                 *view->heldAddress());
+
+    // The same place is marked in the source code, which comes back with a click.
+    tabsOf(*panel, 0)->setCurrentIndex(0);
+    QVERIFY(code(*panel)->heldLine() > 0);
+    QVERIFY(!panel->isAssemblyActive());
+    window.action("Resume")->trigger();
+    QTRY_VERIFY(window.cpuText().contains("Running"));
+    QVERIFY(!view->heldAddress());
+
+    // Closed with its tab or with the button.
+    emit tabsOf(*panel, 0)->tabCloseRequested(1);
+    QVERIFY(!button->isChecked());
+    QCOMPARE(shownParts(*panel), (QStringList{"sample.c*"}));
+    QCOMPARE(left->count(), before);
+    button->click();
+    button->click();
+    QCOMPARE(left->count(), before);
+    QVERIFY(!view->isVisible());
+}
+
+void TestSource::windowRemembersAssembly()
+{
+    const auto start = [&](MainWindow &window) {
+        window.useSettings(m_dir->path());
+        window.show();
+        window.openElf(COLDHEX_FIXTURE_DIR "/sample.elf");
+        QTRY_COMPARE(window.findChild<QTreeView *>("symbols")->model()->rowCount(), 10);
+    };
+    {
+        MainWindow window;
+        start(window);
+        window.findChild<SourcePanel *>()->openFile("sample.c");
+        window.findChild<QToolButton *>("assemblyButton")->click();
+        window.close();
+    }
+    {
+        MainWindow window;
+        start(window);
+        QTRY_COMPARE(shownParts(*window.findChild<SourcePanel *>()),
+                     (QStringList{"sample.c Assembly*"}));
+        QVERIFY(window.findChild<QToolButton *>("assemblyButton")->isChecked());
+        // Another program starts without it.
+        window.openElf(COLDHEX_FIXTURE_DIR "/sample_cpp.elf");
+        QTRY_COMPARE(shownParts(*window.findChild<SourcePanel *>()), (QStringList{""}));
+        QVERIFY(!window.findChild<QToolButton *>("assemblyButton")->isChecked());
+        QVERIFY(window.findChild<AssemblyView *>()->model()->rowCount() > 0);
+    }
+}
+
+void TestSource::panelMovesAssembly()
+{
+    write("a.c");
+    write("b.c");
+    BreakpointModel breakpoints;
+    SourcePanel panel(breakpoints);
+    panel.resize(900, 600);
+    panel.show();
+    panel.setProgram(path("app.elf"));
+    auto *button = panel.findChild<QToolButton *>("assemblyButton");
+    button->click(); // also without a file
+    QCOMPARE(shownParts(panel), (QStringList{"Assembly*"}));
+    QVERIFY(!choose(panel, 0, 0, "Split right")); // nothing would stay
+    panel.openFile("a.c");
+    QCOMPARE(shownParts(panel), (QStringList{"a.c* Assembly"}));
+    QVERIFY(choose(panel, 0, 0, "Split right")); // its tab was the first one
+    QCOMPARE(shownParts(panel), (QStringList{"a.c*", "Assembly*"}));
+    QVERIFY(panel.isAssemblyActive());
+
+    // The source code beside it follows the program.
+    panel.showHeldLine("a.c", 2);
+    QCOMPARE(shownParts(panel), (QStringList{"a.c*", "Assembly*"}));
+    QCOMPARE(partsOf(panel).at(0)->currentPage()->code()->heldLine(), 2);
+    // A file that is not open does not cover the machine code.
+    panel.showHeldLine("b.c", 2);
+    QCOMPARE(shownParts(panel), (QStringList{"a.c*", "Assembly*"}));
+    panel.openFile("b.c");
+    QCOMPARE(shownParts(panel), (QStringList{"a.c*", "b.c* Assembly"}));
+    QVERIFY(!panel.isAssemblyActive());
+
+    const QJsonObject state = panel.saveState();
+    QVERIFY(choose(panel, 1, 0, "Close split"));
+    QCOMPARE(shownParts(panel), (QStringList{"a.c* b.c Assembly"}));
+    button->click();
+    QCOMPARE(shownParts(panel), (QStringList{"a.c* b.c"}));
+
+    SourcePanel other(breakpoints);
+    other.setProgram(path("app.elf"));
+    other.restoreState(state);
+    QCOMPARE(shownParts(other), (QStringList{"a.c*", "b.c* Assembly"}));
+    // The part goes with it if nothing else is there.
+    emit tabsOf(other, 1)->tabCloseRequested(tabsOf(other, 1)->indexOf(
+        partsOf(other).at(1)->currentPage()));
+    QCOMPARE(shownParts(other), (QStringList{"a.c*", "Assembly*"}));
+    other.findChild<QToolButton *>("assemblyButton")->click();
+    QCOMPARE(shownParts(other), (QStringList{"a.c*"}));
 }
 
 QTEST_MAIN(TestSource)

@@ -1,5 +1,7 @@
 #include "ui/SourcePanel.h"
 
+#include "ui/AssemblyModel.h"
+#include "ui/AssemblyView.h"
 #include "ui/BreakpointList.h"
 #include "ui/BreakpointModel.h"
 #include "ui/CodeView.h"
@@ -47,11 +49,16 @@ SourcePanel::SourcePanel(BreakpointModel &breakpoints, QWidget *parent)
     , m_breakpoints(breakpoints)
     , m_controls(new QWidget(this))
     , m_breakpointButton(new QToolButton)
+    , m_assemblyButton(new QToolButton)
     , m_windowButton(new QToolButton)
     , m_breakpointList(new BreakpointList(breakpoints, this))
     , m_rows(new QSplitter(Qt::Vertical))
     , m_empty(new QLabel(tr("Choose a file in the Files tab, or pause the program.")))
 {
+    m_assemblyModel = new AssemblyModel(
+        [this](const QString &recordedPath) { return readSource(recordedPath); }, this);
+    m_assembly = new AssemblyView(*m_assemblyModel, this);
+    m_assembly->hide();
     m_rows->setChildrenCollapsible(false);
     m_active = addPart(addRow(), 0);
     // A click into the code makes its part the one for the next file.
@@ -74,6 +81,12 @@ SourcePanel::SourcePanel(BreakpointModel &breakpoints, QWidget *parent)
             &SourcePanel::allBreakpointsRequested);
     connect(&breakpoints, &BreakpointModel::changed, this, &SourcePanel::showBreakpoints);
     showBreakpoints();
+    m_assemblyButton->setObjectName(QStringLiteral("assemblyButton"));
+    m_assemblyButton->setText(tr("Assembly"));
+    m_assemblyButton->setToolTip(tr("The machine code of the program, and the registers of the "
+                                    "processor"));
+    m_assemblyButton->setCheckable(true);
+    connect(m_assemblyButton, &QToolButton::toggled, this, &SourcePanel::showAssembly);
     m_windowButton->setObjectName(QStringLiteral("sourceWindow"));
     m_windowButton->setText(tr("Own window"));
     m_windowButton->setCheckable(true);
@@ -88,6 +101,7 @@ SourcePanel::SourcePanel(BreakpointModel &breakpoints, QWidget *parent)
     controls->setContentsMargins(0, 0, 0, 0);
     controls->setSpacing(6);
     controls->addWidget(m_breakpointButton);
+    controls->addWidget(m_assemblyButton);
     controls->addWidget(m_windowButton);
     auto *layout = new QVBoxLayout(this);
     layout->addWidget(m_rows, 1);
@@ -211,6 +225,8 @@ SourcePart *SourcePanel::addPart(QSplitter *row, int index)
             [this, part](const QString &recordedPath, const QPoint &position) {
                 showMenu(part, recordedPath, position);
             });
+    connect(part, &SourcePart::assemblyClosed, this,
+            [this] { m_assemblyButton->setChecked(false); });
     connect(part, &SourcePart::emptied, this, [this, part] {
         if (parts().size() > 1) {
             removePart(part);
@@ -266,12 +282,8 @@ void SourcePanel::activate(SourcePart *part)
     }
 }
 
-void SourcePanel::split(SourcePart *part, const QString &recordedPath, Qt::Orientation direction)
+SourcePart *SourcePanel::addPartBeside(SourcePart *part, Qt::Orientation direction)
 {
-    const SourcePage *page = part->find(recordedPath);
-    if (!page) {
-        return;
-    }
     QSplitter *row = rowOf(part);
     SourcePart *added = nullptr;
     if (direction == Qt::Horizontal) {
@@ -281,6 +293,97 @@ void SourcePanel::split(SourcePart *part, const QString &recordedPath, Qt::Orien
         added = addPart(addRow(), 0);
         shareSpace(m_rows);
     }
+    return added;
+}
+
+void SourcePanel::splitAssembly(SourcePart *part, Qt::Orientation direction)
+{
+    if (!part->assembly()) {
+        return;
+    }
+    SourcePart *added = addPartBeside(part, direction);
+    part->removeAssembly();
+    added->addAssembly(m_assembly);
+    added->showAssembly();
+    activate(added);
+    m_assembly->setFocus();
+}
+
+SourcePart *SourcePanel::partWithAssembly() const
+{
+    const std::vector<SourcePart *> all = parts();
+    const auto found = std::find_if(all.begin(), all.end(), [](const SourcePart *part) {
+        return part->assembly() != nullptr;
+    });
+    return found == all.end() ? nullptr : *found;
+}
+
+bool SourcePanel::isAssemblyActive() const
+{
+    return isVisible() && m_active->isAssemblyInFront();
+}
+
+void SourcePanel::showAssembly(bool shown)
+{
+    SourcePart *part = partWithAssembly();
+    if (shown && !part) {
+        findPlaceInAssembly(); // before it covers the file
+        m_active->addAssembly(m_assembly);
+        m_active->showAssembly();
+        updateEmpty();
+        m_assembly->setFocus();
+    } else if (!shown && part) {
+        part->removeAssembly();
+        m_assembly->setParent(this);
+        m_assembly->hide();
+        if (part->pages().empty() && parts().size() > 1) {
+            removePart(part);
+        }
+        updateEmpty();
+    }
+    emit assemblyShown(shown);
+}
+
+void SourcePanel::findPlaceInAssembly()
+{
+    std::optional<quint32> address = m_assembly->heldAddress();
+    if (const SourcePage *page = m_active->currentPage(); !address && page && m_symbols) {
+        const std::vector<std::string> &files = m_symbols->sourceFiles();
+        const auto file
+            = std::find(files.begin(), files.end(), page->recordedPath().toStdString());
+        if (file != files.end()) {
+            const std::optional<LineMapping> place = m_symbols->breakpointFor(
+                {static_cast<std::uint32_t>(file - files.begin()),
+                 static_cast<std::uint32_t>(page->code()->textCursor().blockNumber() + 1)});
+            address = place ? std::optional<quint32>(place->address) : std::nullopt;
+        }
+    }
+    if (address) {
+        // Its size is only known after it is shown.
+        QTimer::singleShot(0, m_assembly,
+                           [view = m_assembly, where = *address] { view->showAddress(where); });
+    }
+}
+
+QStringList SourcePanel::readSource(const QString &recordedPath) const
+{
+    const std::optional<QString> code = SourcePage::read(m_finder.find(recordedPath));
+    return code ? code->split(QLatin1Char('\n')) : QStringList();
+}
+
+void SourcePanel::setSymbols(const std::shared_ptr<const ElfSymbols> &symbols)
+{
+    m_symbols = symbols;
+    m_assemblyModel->setSymbols(symbols);
+}
+
+void SourcePanel::split(SourcePart *part, const QString &recordedPath, Qt::Orientation direction)
+{
+    const SourcePage *page = part->find(recordedPath);
+    if (!page) {
+        return;
+    }
+    SourcePart *added = addPartBeside(part, direction);
     const CodeView *code = page->code();
     CodeView *copy = open(added, recordedPath)->code();
     activate(added);
@@ -304,6 +407,10 @@ void SourcePanel::closeSplit(SourcePart *part)
             target->add(page);
         }
     }
+    if (part->assembly()) {
+        part->removeAssembly();
+        target->addAssembly(m_assembly);
+    }
     removePart(part);
     activate(target);
 }
@@ -315,9 +422,11 @@ void SourcePanel::showMenu(SourcePart *part, const QString &recordedPath,
     menu->setObjectName(QStringLiteral("sourceMenu"));
     menu->setAttribute(Qt::WA_DeleteOnClose);
     QAction *right = menu->addAction(tr("Split right"));
-    right->setEnabled(rowOf(part)->count() < MaxPartsInRow);
+    const bool isAssembly = recordedPath.isEmpty();
+    const bool canSplit = !isAssembly || !part->pages().empty(); // something must stay
+    right->setEnabled(canSplit && rowOf(part)->count() < MaxPartsInRow);
     QAction *down = menu->addAction(tr("Split down"));
-    down->setEnabled(m_rows->count() < MaxRows);
+    down->setEnabled(canSplit && m_rows->count() < MaxRows);
     menu->addSeparator();
     QAction *close = menu->addAction(tr("Close split"));
     close->setEnabled(parts().size() > 1);
@@ -329,12 +438,17 @@ void SourcePanel::showMenu(SourcePart *part, const QString &recordedPath,
             }
         });
     };
-    connectTo(right, [this, recordedPath](SourcePart *which) {
-        split(which, recordedPath, Qt::Horizontal);
-    });
-    connectTo(down, [this, recordedPath](SourcePart *which) {
-        split(which, recordedPath, Qt::Vertical);
-    });
+    const auto splitTo = [this, isAssembly, recordedPath](Qt::Orientation direction) {
+        return [this, isAssembly, recordedPath, direction](SourcePart *which) {
+            if (isAssembly) {
+                splitAssembly(which, direction);
+            } else {
+                split(which, recordedPath, direction);
+            }
+        };
+    };
+    connectTo(right, splitTo(Qt::Horizontal));
+    connectTo(down, splitTo(Qt::Vertical));
     connectTo(close, [this](SourcePart *which) { closeSplit(which); });
     menu->popup(globalPosition);
 }
@@ -357,20 +471,27 @@ void SourcePanel::showBreakpoints()
         page->code()->setBreakpoints(m_breakpoints.possibleLines(path),
                                      m_breakpoints.linesOf(path));
     }
+    QMap<quint32, bool> places;
+    for (const BreakpointModel::Breakpoint &breakpoint : m_breakpoints.breakpoints()) {
+        places[breakpoint.address] = breakpoint.isOn;
+    }
+    m_assemblyModel->setBreakpoints(places);
 }
 
 void SourcePanel::updateEmpty()
 {
-    const bool isEmpty = pages().empty();
+    const bool isEmpty = pages().empty() && !partWithAssembly();
     m_rows->setVisible(!isEmpty);
     m_empty->setVisible(isEmpty);
 }
 
 void SourcePanel::setProgram(const QString &programPath)
 {
+    m_assemblyButton->setChecked(false);
     removeAllParts();
     m_heldPath.clear();
     m_heldLine = 0;
+    m_assembly->setHeldAddress(std::nullopt);
     m_programPath = programPath;
     m_finder.setProgram(programPath);
     updateEmpty();
@@ -381,6 +502,7 @@ void SourcePanel::reload()
     for (SourcePage *page : pages()) {
         load(page);
     }
+    m_assemblyModel->forgetSources();
 }
 
 void SourcePanel::load(SourcePage *page) const
@@ -458,18 +580,36 @@ void SourcePanel::showHeldLine(const QString &recordedPath, int line)
     m_heldLine = line;
     // The other parts stay as they are, also with another place of this file.
     SourcePart *part = partWith(recordedPath);
-    const SourcePage *shown = open(part ? part : m_active, recordedPath);
+    if (!part) {
+        part = m_active;
+    }
+    // The machine code stays in front, if the user looks at it.
+    const SourcePage *shown = part->isAssemblyInFront() ? part->find(recordedPath)
+                                                        : open(part, recordedPath);
     for (SourcePage *page : pages()) {
         if (page->recordedPath() == recordedPath) {
             load(page);
             page->setHeldLine(line);
         }
     }
-    shown->code()->showLine(line);
+    if (shown) {
+        shown->code()->showLine(line);
+    }
+}
+
+void SourcePanel::showHeldAddress(quint32 address)
+{
+    m_assembly->setHeldAddress(address);
 }
 
 void SourcePanel::returnToHeldLine()
 {
+    if (SourcePart *assembly = partWithAssembly(); assembly && assembly->isAssemblyInFront()) {
+        m_assembly->setHeldAddress(m_assembly->heldAddress());
+        if (assembly == partWith(m_heldPath) || !partWith(m_heldPath)) {
+            return; // it covers the source code
+        }
+    }
     SourcePart *part = m_heldLine > 0 ? partWith(m_heldPath) : nullptr;
     if (!part) {
         return;
@@ -483,6 +623,7 @@ void SourcePanel::clearHeldLine()
 {
     m_heldPath.clear();
     m_heldLine = 0;
+    m_assembly->setHeldAddress(std::nullopt);
     for (SourcePage *page : pages()) {
         page->setHeldLine(0);
     }
@@ -521,6 +662,7 @@ QJsonObject SourcePanel::saveState() const
             rowParts.append(QJsonObject{
                 {QStringLiteral("files"), files},
                 {QStringLiteral("current"), current ? current->recordedPath() : QString()},
+                {QStringLiteral("assembly"), part->assembly() != nullptr},
                 {QStringLiteral("active"), part == m_active}});
         }
         rows.append(QJsonObject{{QStringLiteral("parts"), rowParts},
@@ -549,7 +691,9 @@ void SourcePanel::restoreState(const QJsonObject &state)
                     files.append(file.toString());
                 }
             }
-            if (files.isEmpty() || (row && row->count() >= MaxPartsInRow)
+            const bool hasAssembly
+                = saved[QLatin1String("assembly")].toBool() && !partWithAssembly();
+            if ((files.isEmpty() && !hasAssembly) || (row && row->count() >= MaxPartsInRow)
                 || (!row && !isFirst && m_rows->count() >= MaxRows)) {
                 continue;
             }
@@ -564,6 +708,10 @@ void SourcePanel::restoreState(const QJsonObject &state)
             }
             for (const QString &file : files) {
                 open(part, file);
+            }
+            if (hasAssembly) {
+                m_active = part;
+                m_assemblyButton->setChecked(true);
             }
             if (SourcePage *current = part->find(saved[QLatin1String("current")].toString())) {
                 part->show(current);

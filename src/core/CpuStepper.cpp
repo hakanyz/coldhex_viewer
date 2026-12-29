@@ -189,7 +189,7 @@ std::optional<CpuStepper::Target> CpuStepper::returnTarget(std::uint32_t link, s
         target.address = address & ~1u;
         target.stack.reset();
     }
-    return codeAt(target.address) ? std::optional(target) : std::nullopt;
+    return m_symbols->contentAt(target.address) ? std::optional(target) : std::nullopt;
 }
 
 bool CpuStepper::run(const Target &target, AfterRun after)
@@ -256,12 +256,16 @@ std::optional<CpuStepper::State> CpuStepper::waitForTarget(
 std::optional<CpuStepper::State> CpuStepper::stepInstruction()
 {
     const std::uint32_t before = m_address;
-    const std::uint32_t first = codeAt(before).value_or(0);
-    const std::uint32_t second = codeAt(before + 2).value_or(0);
+    const std::uint32_t first = m_symbols->contentAt(before).value_or(0);
+    const std::uint32_t second = m_symbols->contentAt(before + 2).value_or(0);
     const std::uint32_t next = before + sizeOf(first);
     const bool calls = isCall(first, second);
-    if ((calls && m_kind == StepKind::Over) || isSupervisorCall(first)) {
-        return run({next, registerValue(dcrsr::StackPointer)}, AfterRun::Check)
+    const bool isSingle
+        = m_kind == StepKind::OverInstruction || m_kind == StepKind::IntoInstruction;
+    const bool stepsOver = m_kind == StepKind::Over || m_kind == StepKind::OverInstruction;
+    if ((calls && stepsOver) || isSupervisorCall(first)) {
+        return run({next, registerValue(dcrsr::StackPointer)},
+                   isSingle ? AfterRun::Finish : AfterRun::Check)
             ? std::nullopt
             : std::optional(State::NoBreakpoint);
     }
@@ -273,6 +277,9 @@ std::optional<CpuStepper::State> CpuStepper::stepInstruction()
         return State::Failed;
     }
     m_address = *place.value;
+    if (isSingle) {
+        return State::Done;
+    }
     if (m_address == next) {
         return check();
     }
@@ -340,15 +347,4 @@ std::uint32_t CpuStepper::registerValue(std::uint32_t number)
 std::uint32_t CpuStepper::exception()
 {
     return registerValue(dcrsr::ProgramStatus) & 0x1FF;
-}
-
-std::optional<std::uint32_t> CpuStepper::codeAt(std::uint32_t address) const
-{
-    for (const MemoryRegion &region : m_symbols->memoryRegions()) {
-        const std::uint32_t offset = address - region.range.address;
-        if (address >= region.range.address && offset + 1 < region.data.size()) {
-            return region.data[offset] | (std::uint32_t{region.data[offset + 1]} << 8);
-        }
-    }
-    return std::nullopt;
 }

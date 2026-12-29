@@ -61,6 +61,8 @@ private slots:
     void knowsNoCaller();
     void canBeCancelled();
     void survivesLostLink();
+    void stepsSingleInstructions();
+    void readsRegisters();
     void readsFramesOfPrograms();
 
 private:
@@ -433,6 +435,57 @@ void TestCpuStepper::survivesLostLink()
     const CpuStepper::Progress progress = step(StepKind::Over);
     QCOMPARE(progress.state, CpuStepper::State::Failed);
     QCOMPARE(progress.status, ProbeStatus::LinkLost);
+}
+
+void TestCpuStepper::stepsSingleInstructions()
+{
+    m_cpu->place(Main);
+    const auto stepTo = [this](StepKind kind) {
+        return step(kind).state == CpuStepper::State::Done ? m_cpu->pc() : 0;
+    };
+    QCOMPARE(stepTo(StepKind::OverInstruction), Main + 2);
+    QCOMPARE(stepTo(StepKind::OverInstruction), Main + 6); // the call as a whole
+    QCOMPARE(m_cpu->executed[Leaf], 1);
+    QCOMPARE(stepTo(StepKind::IntoInstruction), Main + 8);
+    // Also in a library without source code, and back.
+    QCOMPARE(stepTo(StepKind::IntoInstruction), Library);
+    QCOMPARE(stepTo(StepKind::IntoInstruction), Library + 2);
+    QCOMPARE(stepTo(StepKind::IntoInstruction), Library + 4);
+    QCOMPARE(stepTo(StepKind::IntoInstruction), Main + 12);
+    QCOMPARE(m_cpu->breakpointsInUse(), 0);
+    QVERIFY(!m_cpu->doInterruptsWait());
+    // One round of a loop, and an interrupt does not catch the step.
+    m_cpu->place(Main + 32);
+    m_cpu->pendingInterrupts = 1;
+    QCOMPARE(stepTo(StepKind::IntoInstruction), Main + 32);
+    QCOMPARE(m_cpu->pendingInterrupts, 0);
+}
+
+void TestCpuStepper::readsRegisters()
+{
+    m_cpu->place(Main + 2);
+    m_cpu->r0() = 0x1234;
+    CpuControl::AllRegisters registers = m_control->readRegisters(false);
+    QCOMPARE(registers.status, ProbeStatus::Ok);
+    QVERIFY(registers.values);
+    QCOMPARE(registers.values->general[0], 0x1234u);
+    QCOMPARE(registers.values->general[13], FakeCpu::StackTop);
+    QCOMPARE(registers.values->general[15], Main + 2);
+    QCOMPARE(registers.values->mainStack, FakeCpu::StackTop);
+    QVERIFY(registers.values->floats.empty());
+    QVERIFY(m_control->readRegisters(true).values->floats.empty()); // it has none
+    m_cpu->hasFloats = true;
+    registers = m_control->readRegisters(true);
+    QCOMPARE(registers.values->floats.size(), 33u);
+    QCOMPARE(registers.values->floats[2], 0x40000000u); // 2.0
+
+    m_cpu->place(Main + 32);
+    QVERIFY(m_control->start().done);
+    registers = m_control->readRegisters(false);
+    QCOMPARE(registers.status, ProbeStatus::Ok);
+    QVERIFY(!registers.values); // it runs
+    m_cpu->isBroken = true;
+    QCOMPARE(m_control->readRegisters(false).status, ProbeStatus::LinkLost);
 }
 
 void TestCpuStepper::readsFramesOfPrograms()

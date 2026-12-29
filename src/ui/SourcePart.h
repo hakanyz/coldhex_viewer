@@ -4,6 +4,7 @@
 #include <QDateTime>
 #include <QWidget>
 
+#include <optional>
 #include <vector>
 
 class CodeView;
@@ -23,6 +24,9 @@ public:
 
     // As in the program file.
     const QString &recordedPath() const { return m_recordedPath; }
+
+    // Nothing if it cannot be read, or is no source file by its size.
+    static std::optional<QString> read(const QString &path);
 
     // Reads the file if it changed. `programTime` is when the program was built.
     void load(const SourceFinder &finder, const QDateTime &programTime);
@@ -58,11 +62,18 @@ public:
     explicit SourcePart(QWidget *parent = nullptr);
 
     std::vector<SourcePage *> pages() const;
-    SourcePage *currentPage() const; // nullptr without files
+    SourcePage *currentPage() const; // nullptr if there is no file in front
     SourcePage *find(const QString &recordedPath) const;
     // Takes the page over. It does not come to the front, except as the first one.
     void add(SourcePage *page);
     void show(SourcePage *page);
+
+    // The machine code can be a tab, too. It belongs to somebody else.
+    void addAssembly(QWidget *view);
+    void removeAssembly();
+    QWidget *assembly() const; // nullptr if it is not here
+    void showAssembly();
+    bool isAssemblyInFront() const;
 
     // Whether the next file opens in another part.
     void setInactive(bool inactive);
@@ -72,10 +83,12 @@ public:
 
 signals:
     void currentPageChanged(SourcePage *page);
-    // The last file was closed.
+    // The last tab was closed.
     void emptied();
+    void assemblyClosed();
     // The user clicked a tab.
     void clicked();
+    // The path is empty for the machine code.
     void menuRequested(const QString &recordedPath, const QPoint &globalPosition);
 
 private:

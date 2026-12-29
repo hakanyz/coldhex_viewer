@@ -239,7 +239,7 @@ std::shared_ptr<const ElfSymbols> DwarfReader::read()
     return std::make_shared<const ElfSymbols>(std::move(m_types), std::move(m_variables),
                                               std::move(m_files), std::move(m_rows),
                                               m_image.regions(), std::move(m_functions),
-                                              std::move(m_frames));
+                                              std::move(m_frames), m_image.codeSymbols());
 }
 
 void DwarfReader::readFunction(Dwarf_Die die, const Scope &scope)

@@ -13,6 +13,8 @@ enum class StepKind {
     Over, // to the next line, called functions are executed as a whole
     Into, // stops in a called function, if it has source code
     Out,  // back to the caller
+    OverInstruction, // the same for one instruction
+    IntoInstruction,
 };
 
 // One step in the source code of a processor that stands still. It is made of
@@ -77,7 +79,6 @@ private:
     std::optional<Target> returnTarget(std::uint32_t link, std::uint32_t stack);
     std::uint32_t registerValue(std::uint32_t number);
     std::uint32_t exception(); // the active one, 0 for none
-    std::optional<std::uint32_t> codeAt(std::uint32_t address) const; // 16 bits
     void enterLine();
 
     IProbe &m_probe;

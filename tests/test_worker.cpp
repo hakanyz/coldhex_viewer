@@ -34,6 +34,7 @@ private slots:
     void removesBreakpointsBeforeLeaving();
     void steps();
     void pausesLongSteps();
+    void readsRegisters();
     void startsCpuBeforeLeaving_data();
     void startsCpuBeforeLeaving();
     void showsHeldCpuAfterReconnect();
@@ -451,6 +452,30 @@ void TestWorker::pausesLongSteps()
     m_cpu->isBroken = false;
     QTRY_COMPARE_WITH_TIMEOUT(state(), CpuState::Running, 3000);
     QCOMPARE(m_cpu->breakpointsInUse(), 0);
+}
+
+void TestWorker::readsRegisters()
+{
+    PollingWorker worker;
+    QSignalSpy registers(&worker, &PollingWorker::registersRead);
+    const auto program = cpuProgram();
+    worker.setInterval(5);
+    worker.start(cpuFactory());
+    QCOMPARE(registers.size(), 0); // nobody looks at them
+    worker.setRegisters(PollingWorker::Registers::WithoutFloats);
+    QCOMPARE(registers.size(), 1); // at once, it stands still
+    QCOMPARE(registers[0].at(0).value<CpuRegisters>().general[15], 0x08000100u);
+    worker.stepCpu(StepKind::OverInstruction, program);
+    QTRY_COMPARE(registers.size(), 2);
+    QCOMPARE(registers[1].at(0).value<CpuRegisters>().general[15], 0x08000102u);
+    m_cpu->hasFloats = true;
+    worker.setRegisters(PollingWorker::Registers::All);
+    QCOMPARE(registers.size(), 3);
+    QCOMPARE(registers[2].at(0).value<CpuRegisters>().floats.size(), 33u);
+    worker.setRegisters(PollingWorker::Registers::None);
+    worker.stepCpu(StepKind::IntoInstruction, program);
+    QTest::qWait(300);
+    QCOMPARE(registers.size(), 3);
 }
 
 void TestWorker::startsCpuBeforeLeaving_data()

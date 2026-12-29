@@ -47,6 +47,9 @@ public:
     };
     Q_ENUM(ProgramCheck)
 
+    enum class Registers { None, WithoutFloats, All };
+    Q_ENUM(Registers)
+
     explicit PollingWorker(QObject *parent = nullptr);
     ~PollingWorker() override;
 
@@ -76,6 +79,9 @@ public slots:
     // called function, the state is Running meanwhile. Ends with cpuHeldAt(), or
     // with another call that affects the processor.
     void stepCpu(StepKind kind, const std::shared_ptr<const ElfSymbols> &symbols);
+    // Which registers to read whenever the processor stands still. Reading them
+    // takes time, so only what is looked at.
+    void setRegisters(PollingWorker::Registers wanted);
     // Replaces all breakpoints. They are removed before leaving the target, and
     // also after a lost connection.
     void setBreakpoints(const std::vector<quint32> &addresses);
@@ -103,6 +109,8 @@ signals:
     void cpuStateChanged(CpuState state);
     // After the state changed to Paused or Stopped: the next instruction.
     void cpuHeldAt(quint32 address);
+    // After cpuHeldAt(), if they are wanted.
+    void registersRead(const CpuRegisters &registers);
     // The target did not reach this state. `status` is Ok if it did not react.
     void cpuFailed(CpuState wanted, ProbeStatus status);
     // The step is over, but not where it should be. Then comes cpuHeldAt().
@@ -142,6 +150,9 @@ private:
     bool readCpuState(bool reportReset);
     bool readBreakpointCapacity(); // the same
     void setCpuState(CpuState state);
+    // Returns false if the link is lost.
+    bool reportPlace(quint32 address);
+    bool readRegisters(); // the same
     void continueStep();
     void cancelStep();
     void finishCpuAction(CpuState wanted, CpuControl::Result result);
@@ -150,6 +161,7 @@ private:
     std::unique_ptr<IProbe> m_probe;
     std::optional<CpuControl> m_cpu; // while there is a probe
     CpuState m_cpuState = CpuState::Unknown;
+    Registers m_registers = Registers::None;
     std::optional<CpuStepper> m_stepper; // during a step
     QTimer m_stepTimer;
     qint64 m_stepStart = 0; // in milliseconds of m_clock

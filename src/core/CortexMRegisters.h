@@ -48,8 +48,18 @@ inline constexpr std::uint32_t LinkRegister = 14;
 // Where the program goes on.
 inline constexpr std::uint32_t ProgramCounter = 15;
 inline constexpr std::uint32_t ProgramStatus = 16;
+inline constexpr std::uint32_t MainStackPointer = 17;
 inline constexpr std::uint32_t ProcessStackPointer = 18;
+// Four small registers: CONTROL, FAULTMASK, BASEPRI and PRIMASK, from the top.
+inline constexpr std::uint32_t Special = 20;
+inline constexpr std::uint32_t FloatStatus = 33;
+inline constexpr std::uint32_t FirstFloat = 64; // S0
 } // namespace dcrsr
+
+// Media and VFP Feature Register 0: zero without a floating point unit.
+namespace mvfr0 {
+inline constexpr std::uint32_t Address = 0xE000EF40;
+} // namespace mvfr0
 
 // Debug Exception and Monitor Control Register.
 namespace demcr {

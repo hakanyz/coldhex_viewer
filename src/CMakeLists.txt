@@ -1,5 +1,7 @@
 # Core layer: no Qt dependency, so it can be tested headless.
 add_library(coldhex_core STATIC
+    core/AssemblyListing.cpp
+    core/AssemblyListing.h
     core/BulkTransport.cpp
     core/BulkTransport.h
     core/CmsisDapProbe.cpp
@@ -11,6 +13,8 @@ add_library(coldhex_core STATIC
     core/CpuStepper.h
     core/DapLink.cpp
     core/DapLink.h
+    core/Disassembler.cpp
+    core/Disassembler.h
     core/ElfImage.cpp
     core/ElfImage.h
     core/ElfSymbolParser.cpp
@@ -46,10 +50,15 @@ target_link_libraries(coldhex_core
         libdwarf::dwarf-static
         hidapi::hidapi
         usb-1.0
+        capstone_static
 )
 
 # Threads and widgets. A library, so that the tests can use it.
 add_library(coldhex_ui STATIC
+    ui/AssemblyModel.cpp
+    ui/AssemblyModel.h
+    ui/AssemblyView.cpp
+    ui/AssemblyView.h
     ui/BreakpointList.cpp
     ui/BreakpointList.h
     ui/BreakpointModel.cpp
@@ -59,6 +68,8 @@ add_library(coldhex_ui STATIC
     ui/CodeView.h
     ui/ConsoleDock.cpp
     ui/ConsoleDock.h
+    ui/CpuRegisterModel.cpp
+    ui/CpuRegisterModel.h
     ui/ExpressionEdit.cpp
     ui/ExpressionEdit.h
     ui/MainWindow.cpp

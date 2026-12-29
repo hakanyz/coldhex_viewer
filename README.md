@@ -45,6 +45,8 @@ All pictures show real values from an STM32F407, read with a CMSIS-DAP probe.
 - Starts, pauses and stops the program in the target, only when you ask for it
 - Shows the source code and the line where the program is paused
 - Stops at breakpoints in any file of the program, and goes on line by line
+- Shows the assembly of the program with its C lines, and the registers of the
+  processor
 - Removes its breakpoints and lets the program run again before it disconnects
 
 **Work without worries**
@@ -206,6 +208,10 @@ code lists the breakpoints of all files.
   old one cannot stop a motor by surprise. Click one to turn it on, or use the list.
 - If the probe is unplugged, breakpoints can stay in the chip until the connection is
   back or the board is switched off.
+- **Assembly** opens the machine code of the program in a tab beside the file, with the
+  C lines above their instructions. While it is in front, a step is one instruction. The
+  **CPU** tab on the left shows the registers and what their values mean, and marks
+  those that the last step changed. They are not written.
 - With optimization (`-O1` and higher), the compiler moves and removes lines. Then
   the marked line can jump, and some lines cannot have a breakpoint.
 - If a file is not found, for example because the program was built on another

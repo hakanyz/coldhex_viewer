@@ -41,6 +41,10 @@ install(FILES "${libdwarf_SOURCE_DIR}/src/lib/libdwarf/LGPL.txt"
     DESTINATION ${doc_dir} RENAME LGPL-2.1.txt)
 install(FILES "${hidapi_SOURCE_DIR}/LICENSE-orig.txt"
     DESTINATION ${doc_dir} RENAME hidapi.txt)
+install(FILES "${capstone_SOURCE_DIR}/LICENSE.TXT"
+    DESTINATION ${doc_dir} RENAME capstone.txt)
+install(FILES "${capstone_SOURCE_DIR}/LICENSE_LLVM.TXT"
+    DESTINATION ${doc_dir} RENAME capstone-llvm.txt)
 
 set(CPACK_PACKAGE_NAME coldhex-viewer)
 set(CPACK_PACKAGE_VENDOR "ColdHex")
