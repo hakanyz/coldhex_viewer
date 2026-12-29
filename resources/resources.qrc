@@ -30,6 +30,12 @@
         <file>icons/source@2x.png</file>
         <file>icons/start.png</file>
         <file>icons/start@2x.png</file>
+        <file>icons/step-into.png</file>
+        <file>icons/step-into@2x.png</file>
+        <file>icons/step-out.png</file>
+        <file>icons/step-out@2x.png</file>
+        <file>icons/step-over.png</file>
+        <file>icons/step-over@2x.png</file>
         <file>icons/stop.png</file>
         <file>icons/stop@2x.png</file>
     </qresource>

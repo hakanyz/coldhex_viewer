@@ -11,6 +11,8 @@ namespace {
 constexpr int ReconnectInterval = 1000;
 constexpr int IdleInterval = 50;     // only to notice a lost link
 constexpr int CpuInterval = 200;     // for the state of the processor
+constexpr int StepPiece = 40;        // then values are read again
+constexpr int LongStep = 150;        // shown as running, so that it can be paused
 constexpr int CompleteInterval = 50; // for everything beside the fast ranges
 // Up to here, QTimer is not exact enough and only the fast ranges are read in
 // every round.
@@ -28,12 +30,14 @@ constexpr std::uint32_t CheckPieceSize = 1024;
 
 PollingWorker::PollingWorker(QObject *parent)
     : QObject(parent)
+    , m_stepTimer(this)
     , m_timer(this)
     , m_checkTimer(this)
 {
     m_clock.start();
     m_timer.setTimerType(Qt::PreciseTimer);
     connect(&m_timer, &QTimer::timeout, this, &PollingWorker::poll);
+    connect(&m_stepTimer, &QTimer::timeout, this, &PollingWorker::continueStep);
     connect(&m_checkTimer, &QTimer::timeout, this, &PollingWorker::checkProgramPiece);
 }
 
@@ -47,6 +51,7 @@ void PollingWorker::closeProbe()
     if (!m_probe) {
         return;
     }
+    cancelStep();
     if (!m_cpu->release()) {
         emit cpuLeftHeld();
     }
@@ -176,12 +181,13 @@ void PollingWorker::poll()
         setState(State::Connected);
         // Nobody expects old breakpoints now.
         if (!readBreakpointCapacity() || !readCpuState(false)
+            || handleLinkLoss(m_cpu->clearTarget().status)
             || handleLinkLoss(m_cpu->setBreakpoints({}).status)) {
             return;
         }
         updateTimer();
         startProgramCheck(); // it may have been programmed meanwhile
-    } else if (m_clock.elapsed() >= m_nextCpuRead && !readCpuState(true)) {
+    } else if (!m_stepper && m_clock.elapsed() >= m_nextCpuRead && !readCpuState(true)) {
         return;
     }
 
@@ -282,6 +288,7 @@ void PollingWorker::setCpuState(CpuState state)
 void PollingWorker::startCpu()
 {
     if (m_state == State::Connected) {
+        cancelStep();
         finishCpuAction(CpuState::Running, m_cpu->start());
     }
 }
@@ -289,13 +296,71 @@ void PollingWorker::startCpu()
 void PollingWorker::pauseCpu()
 {
     if (m_state == State::Connected) {
-        finishCpuAction(CpuState::Paused, m_cpu->pause());
+        const CpuControl::Result result = m_cpu->pause();
+        if (m_stepper) {
+            cancelStep();
+            setCpuState(CpuState::Running); // so that the new place is reported
+        }
+        finishCpuAction(CpuState::Paused, result);
+    }
+}
+
+void PollingWorker::stepCpu(StepKind kind, const std::shared_ptr<const ElfSymbols> &symbols)
+{
+    if (m_state != State::Connected || m_stepper
+        || (m_cpuState != CpuState::Paused && m_cpuState != CpuState::Stopped)) {
+        return;
+    }
+    m_stepper.emplace(*m_probe, *m_cpu, symbols, kind);
+    m_stepStart = m_clock.elapsed();
+    m_stepTimer.start(0);
+}
+
+void PollingWorker::continueStep()
+{
+    const CpuStepper::Progress progress
+        = m_stepper->advance(std::chrono::milliseconds(StepPiece));
+    if (handleLinkLoss(progress.status)) {
+        return;
+    }
+    if (progress.state == CpuStepper::State::Working) {
+        if (m_clock.elapsed() - m_stepStart > LongStep) {
+            setCpuState(CpuState::Running);
+        }
+        return;
+    }
+    cancelStep();
+    if (progress.wasReset) {
+        emit cpuWasReset();
+    }
+    if (progress.state != CpuStepper::State::Done) {
+        emit stepFailed(progress.state);
+    }
+    const CpuControl::Address place = m_cpu->programCounter();
+    if (handleLinkLoss(place.status)) {
+        return;
+    }
+    if (place.value) {
+        setCpuState(CpuState::Paused);
+        emit cpuHeldAt(*place.value);
+    } else {
+        readCpuState(false); // it runs after a reset
+    }
+}
+
+void PollingWorker::cancelStep()
+{
+    m_stepTimer.stop();
+    if (m_stepper) {
+        (void)m_stepper->cancel(); // a lost link is noticed soon
+        m_stepper.reset();
     }
 }
 
 void PollingWorker::stopCpu()
 {
     if (m_state == State::Connected) {
+        cancelStep();
         finishCpuAction(CpuState::Stopped, m_cpu->stop());
     }
 }
@@ -309,7 +374,7 @@ void PollingWorker::setBreakpoints(const std::vector<quint32> &addresses)
     if (!result.done) {
         emit breakpointsFailed(result.status);
     }
-    if (!handleLinkLoss(result.status)) {
+    if (!handleLinkLoss(result.status) && !m_stepper) {
         readCpuState(true);
     }
 }
@@ -407,6 +472,8 @@ bool PollingWorker::handleLinkLoss(ProbeStatus status)
         return false;
     }
     m_checkTimer.stop();
+    m_stepTimer.stop();
+    m_stepper.reset();
     sendSamples();
     m_probe->disconnect();
     emit linkLost(status);

@@ -77,6 +77,8 @@ private:
     // Pauses or stops the processor. Asks the first time after connecting, if the
     // user wants that.
     void holdCpu(CpuState wanted);
+    void stepCpu(StepKind kind);
+    void showStepProblem(CpuStepper::State reason);
     // Does it at once, or after the user agreed that the program can be held.
     void askToHold(const QString &actionText, const std::function<void()> &action);
     void toggleBreakpoint(const QString &path, int line);
@@ -166,6 +168,7 @@ private:
     QAction *m_startAction = nullptr;
     QAction *m_pauseAction = nullptr;
     QAction *m_stopAction = nullptr;
+    QList<QAction *> m_stepActions;
     QAction *m_warnAction = nullptr; // whether holdCpu() asks
     QAction *m_pauseReadingAction = nullptr;
     QAction *m_addAction = nullptr;

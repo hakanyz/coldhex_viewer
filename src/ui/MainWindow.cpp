@@ -117,7 +117,7 @@ std::vector<std::uint32_t> codePlaces(const ElfSymbols &symbols)
 }
 
 // Gives the action a key and shows it in the corner of its button.
-void addKey(QToolBar *bar, QAction *action, Qt::Key key)
+void addKey(QToolBar *bar, QAction *action, const QKeySequence &key)
 {
     action->setShortcut(key);
     action->setShortcutContext(Qt::ApplicationShortcut); // also in the window of the plot
@@ -418,6 +418,19 @@ void MainWindow::createActions()
                 }
             });
 
+    const auto addStep = [this](const char *iconName, const QString &text, const QString &toolTip,
+                                StepKind kind) {
+        auto *action = new QAction(icon(iconName), text, this);
+        action->setToolTip(toolTip);
+        connect(action, &QAction::triggered, this, [this, kind] { stepCpu(kind); });
+        m_stepActions.append(action);
+    };
+    addStep("step-over", tr("Step over"), tr("Go to the next line, without entering functions"),
+            StepKind::Over);
+    addStep("step-into", tr("Step into"), tr("Go to the next line, also in a called function"),
+            StepKind::Into);
+    addStep("step-out", tr("Step out"), tr("Go on until this function returns"), StepKind::Out);
+
     QToolBar *bar = addToolBar(tr("Toolbar"));
     bar->setObjectName(QStringLiteral("toolbar")); // for saveState()
     bar->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
@@ -427,16 +440,24 @@ void MainWindow::createActions()
     addKey(bar, m_disconnectAction, Qt::Key_F2);
     bar->addSeparator();
     // These affect the target, so they look different.
-    for (QAction *action : {m_startAction, m_pauseAction, m_stopAction}) {
+    for (QAction *action : QList{m_startAction, m_pauseAction, m_stopAction} + m_stepActions) {
         bar->addAction(action);
         QWidget *button = bar->widgetForAction(action);
         button->setProperty("controlsCpu", true);
         // The change from "Start" to "Resume" must not move the others.
-        button->setMinimumWidth(button->fontMetrics().horizontalAdvance(tr("Resume")) + 34);
+        button->setMinimumWidth(button->fontMetrics().horizontalAdvance(
+                                    m_stepActions.contains(action) ? action->text() : tr("Resume"))
+                                + 34);
     }
+    // Space for its long key.
+    QWidget *outButton = bar->widgetForAction(m_stepActions.last());
+    outButton->setMinimumWidth(outButton->minimumWidth() + 26);
     addKey(bar, m_startAction, Qt::Key_F5);
     addKey(bar, m_pauseAction, Qt::Key_F6);
     addKey(bar, m_stopAction, Qt::Key_F7);
+    addKey(bar, m_stepActions[0], Qt::Key_F10);
+    addKey(bar, m_stepActions[1], Qt::Key_F11);
+    addKey(bar, m_stepActions[2], Qt::CTRL | Qt::Key_F11);
     bar->addSeparator();
     bar->addActions({m_openAction, m_reloadAction});
     bar->addSeparator();
@@ -455,7 +476,9 @@ void MainWindow::createMenus()
     QMenu *target = menuBar()->addMenu(tr("Target"));
     target->addActions({m_connectAction, m_disconnectAction});
     target->addSeparator();
-    target->addActions({m_startAction, m_pauseAction, m_stopAction, m_warnAction});
+    target->addActions({m_startAction, m_pauseAction, m_stopAction});
+    target->addActions(m_stepActions);
+    target->addAction(m_warnAction);
     target->addSeparator();
     target->addAction(m_pauseReadingAction);
 
@@ -746,9 +769,6 @@ void MainWindow::createCentralArea()
     m_sourcePanel = new SourcePanel(*m_breakpointModel);
     m_sourcePanel->setObjectName(QStringLiteral("sourcePanel"));
     m_sourcePanel->hide();
-    // The keys also work while the source has its own window.
-    m_sourcePanel->addActions(
-        {m_connectAction, m_disconnectAction, m_startAction, m_pauseAction, m_stopAction});
     connect(m_sourcePanel, &SourcePanel::ownWindowRequested, this, &MainWindow::setSourceWindow);
     connect(m_sourcePanel, &SourcePanel::breakpointClicked, this, &MainWindow::toggleBreakpoint);
     connect(m_sourcePanel, &SourcePanel::breakpointSwitchRequested, this,
@@ -816,6 +836,7 @@ void MainWindow::startWorker()
         }
     });
     connect(m_worker, &PollingWorker::cpuFailed, this, &MainWindow::showCpuError);
+    connect(m_worker, &PollingWorker::stepFailed, this, &MainWindow::showStepProblem);
     connect(m_worker, &PollingWorker::cpuWasReset, this, [this] {
         log(LogLevel::Warning, tr("The target was reset, by a watchdog, its reset button or its "
                                   "own program."));
@@ -1308,6 +1329,33 @@ void MainWindow::holdCpu(CpuState wanted)
     });
 }
 
+void MainWindow::stepCpu(StepKind kind)
+{
+    // Asked, too, because the program runs for a moment.
+    askToHold(tr("Step"), [this, kind] {
+        if (m_symbols) {
+            QMetaObject::invokeMethod(m_worker, [worker = m_worker, kind, symbols = m_symbols] {
+                worker->stepCpu(kind, symbols);
+            });
+        }
+    });
+}
+
+void MainWindow::showStepProblem(CpuStepper::State reason)
+{
+    switch (reason) {
+    case CpuStepper::State::NoBreakpoint:
+        log(LogLevel::Warning, tr("This step needs a free breakpoint of the target. Turn one off."));
+        break;
+    case CpuStepper::State::NoCaller:
+        log(LogLevel::Warning, tr("It is not known where this function was called."));
+        break;
+    default:
+        log(LogLevel::Error, tr("The step could not be finished."));
+        break;
+    }
+}
+
 void MainWindow::askToHold(const QString &actionText, const std::function<void()> &action)
 {
     if (m_holdingAllowed || !m_warnAction->isChecked()) {
@@ -1591,6 +1639,9 @@ void MainWindow::updateControls()
     m_startAction->setEnabled(connected && (paused || stopped));
     m_pauseAction->setEnabled(connected && running);
     m_stopAction->setEnabled(connected && (running || paused));
+    for (QAction *action : std::as_const(m_stepActions)) {
+        action->setEnabled(connected && (paused || stopped));
+    }
     m_probeBox->setEnabled(disconnected);
     m_findButton->setEnabled(disconnected);
     m_onConnectBox->setEnabled(disconnected);

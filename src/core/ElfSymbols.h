@@ -16,6 +16,18 @@ struct LineRow
     bool isStatement = false; // a recommended breakpoint position
 };
 
+// From this address on: how the caller of a function is found.
+struct FrameRow
+{
+    std::uint32_t address = 0;
+    bool isKnown = false;         // otherwise nothing is known from here on
+    bool startsFunction = false;
+    std::uint32_t baseRegister = 0; // plus `baseOffset` is the stack pointer of the caller
+    std::int32_t baseOffset = 0;
+    // Where the return address is, from there. Empty if it is still in LR.
+    std::optional<std::int32_t> returnOffset{};
+};
+
 // Everything read from one .elf file. It never changes after it was created, so
 // threads can share it. When the file is rebuilt, parse it again and replace
 // the whole object.
@@ -26,7 +38,8 @@ public:
     // of the line table for rows that share an address.
     ElfSymbols(std::vector<TypeInfo> types, std::vector<Variable> variables,
                std::vector<std::string> sourceFiles, std::vector<LineRow> rows,
-               std::vector<MemoryRegion> regions, std::vector<Function> functions = {});
+               std::vector<MemoryRegion> regions, std::vector<Function> functions = {},
+               std::vector<FrameRow> frames = {});
 
     // The same program with the registers of its chip, as "PERIPHERAL.REGISTER".
     ElfSymbols withRegisters(const std::vector<Peripheral> &peripherals) const;
@@ -64,6 +77,15 @@ public:
     // The source line an instruction belongs to.
     std::optional<SourceLocation> locationOf(std::uint32_t address) const;
 
+    // Whether the code of a line starts here. The compiler can mix the
+    // instructions of several lines.
+    bool isLineStart(std::uint32_t address) const;
+
+    // nullptr if nothing is known, as for many libraries.
+    const FrameRow *frameOf(std::uint32_t address) const;
+    // Only for functions with such information.
+    bool isFunctionStart(std::uint32_t address) const;
+
     // All places for breakpoints, sorted by file, line and address.
     const std::vector<LineMapping> &breakpointPlaces() const { return m_breakpoints; }
 
@@ -84,6 +106,7 @@ private:
     std::vector<LineMapping> m_breakpoints;  // by file, line, address
     std::vector<MemoryRegion> m_regions;
     std::vector<Function> m_functions;
+    std::vector<FrameRow> m_frames; // by address
 };
 
 #endif // COLDHEX_CORE_ELFSYMBOLS_H

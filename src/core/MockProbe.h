@@ -12,7 +12,7 @@
 
 // Virtual Cortex-M4 target, used for tests and for running without hardware.
 // It models RAM, resets, DHCSR and the FPB registers. It does not execute code, so a
-// breakpoint is simply reached after some time.
+// breakpoint is simply reached after some time, and steps ignore all jumps.
 class MockProbe final : public IProbe
 {
 public:

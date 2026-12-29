@@ -64,6 +64,7 @@ private slots:
     void windowAsksBeforeBreakpoint();
     void windowListsBreakpoints();
     void windowFindsFunctions();
+    void windowSteps();
 
 private:
     QString path(const QString &name) const { return m_dir->filePath(name); }
@@ -1057,6 +1058,44 @@ void TestSource::windowListsBreakpoints()
     emit list->clicked(model->index(0, BreakpointModel::Place));
     QVERIFY(!list->isVisible());
     QCOMPARE(code(window)->textCursor().blockNumber(), 52);
+}
+
+void TestSource::windowSteps()
+{
+    Window window;
+    window.begin();
+    window.action("Source")->trigger();
+    const QStringList names{"Step over", "Step into", "Step out"};
+    for (const QString &name : names) {
+        QVERIFY(!window.action(name)->isEnabled()); // the program runs
+    }
+    window.findChild<SourcePanel *>()->openFile("sample.c");
+    auto *breakpoints = window.findChild<BreakpointModel *>();
+    const auto possible = breakpoints->possibleLines("sample.c").values();
+    const int line = *std::min_element(possible.begin(), possible.end());
+    breakpoints->set("sample.c", line, true);
+    QTRY_VERIFY(window.cpuText().contains("Breakpoint at"));
+    breakpoints->removeAll();
+    for (const QString &name : names) {
+        QVERIFY(window.action(name)->isEnabled());
+    }
+    // The mock probe goes straight on.
+    const int before = code(window)->heldLine();
+    QVERIFY(before > 0);
+    window.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&window));
+    QTest::keyClick(&window, Qt::Key_F10);
+    QTRY_VERIFY(code(window)->heldLine() != before);
+    QVERIFY(code(window)->heldLine() > 0);
+    const int second = code(window)->heldLine();
+    QTest::keyClick(&window, Qt::Key_F11);
+    QTRY_VERIFY(code(window)->heldLine() != second);
+    QTest::keyClick(&window, Qt::Key_F11, Qt::ControlModifier);
+    QTRY_VERIFY(window.findChild<QPlainTextEdit *>("console")->toPlainText().contains(
+        "not known where this function was called"));
+    window.action("Resume")->trigger();
+    QTRY_VERIFY(window.cpuText().contains("Running"));
+    QVERIFY(!window.action("Step over")->isEnabled());
 }
 
 QTEST_MAIN(TestSource)

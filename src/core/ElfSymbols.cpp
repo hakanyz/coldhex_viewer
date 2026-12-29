@@ -22,14 +22,21 @@ bool isSameName(std::string_view a, std::string_view b)
 
 ElfSymbols::ElfSymbols(std::vector<TypeInfo> types, std::vector<Variable> variables,
                        std::vector<std::string> sourceFiles, std::vector<LineRow> rows,
-                       std::vector<MemoryRegion> regions, std::vector<Function> functions)
+                       std::vector<MemoryRegion> regions, std::vector<Function> functions,
+                       std::vector<FrameRow> frames)
     : m_types(std::move(types))
     , m_variables(std::move(variables))
     , m_sourceFiles(std::move(sourceFiles))
     , m_rows(std::move(rows))
     , m_regions(std::move(regions))
     , m_functions(std::move(functions))
+    , m_frames(std::move(frames))
 {
+    // The end of a function goes before the start of the next one, see below.
+    std::stable_sort(m_frames.begin(), m_frames.end(), [](const FrameRow &a, const FrameRow &b) {
+        return std::make_tuple(a.address, a.isKnown) < std::make_tuple(b.address, b.isKnown);
+    });
+
     std::stable_sort(m_variables.begin(), m_variables.end(),
                      [](const Variable &a, const Variable &b) { return a.node.name < b.node.name; });
 
@@ -254,6 +261,33 @@ std::optional<SourceLocation> ElfSymbols::locationOf(std::uint32_t address) cons
     }
     const SourceLocation &location = std::prev(next)->location;
     return location.line != 0 ? std::optional(location) : std::nullopt;
+}
+
+bool ElfSymbols::isLineStart(std::uint32_t address) const
+{
+    const auto [first, last] = std::equal_range(
+        m_rows.begin(), m_rows.end(), LineRow{.address = address},
+        [](const LineRow &a, const LineRow &b) { return a.address < b.address; });
+    return std::any_of(first, last,
+                       [](const LineRow &row) { return row.isStatement && row.location.line != 0; });
+}
+
+const FrameRow *ElfSymbols::frameOf(std::uint32_t address) const
+{
+    const auto next = std::upper_bound(
+        m_frames.begin(), m_frames.end(), address,
+        [](std::uint32_t key, const FrameRow &row) { return key < row.address; });
+    if (next == m_frames.begin()) {
+        return nullptr;
+    }
+    const FrameRow &row = *std::prev(next);
+    return row.isKnown ? &row : nullptr;
+}
+
+bool ElfSymbols::isFunctionStart(std::uint32_t address) const
+{
+    const FrameRow *row = frameOf(address);
+    return row && row->startsFunction && row->address == address;
 }
 
 std::optional<LineMapping> ElfSymbols::breakpointFor(SourceLocation location) const

@@ -44,7 +44,7 @@ All pictures show real values from an STM32F407, read with a CMSIS-DAP probe.
 
 - Starts, pauses and stops the program in the target, only when you ask for it
 - Shows the source code and the line where the program is paused
-- Stops at breakpoints in any file of the program
+- Stops at breakpoints in any file of the program, and goes on line by line
 - Removes its breakpoints and lets the program run again before it disconnects
 
 **Work without worries**
@@ -149,6 +149,9 @@ the chip:
 | Start / Resume | F5 | Run from the beginning, or go on after a pause |
 | Pause | F6 | Hold the program where it is |
 | Stop | F7 | Reset the chip and hold it at the beginning of its program |
+| Step over | F10 | Go to the next line, without entering the functions it calls |
+| Step into | F11 | Go to the next line, also in a function that is called |
+| Step out | Ctrl+F11 | Go on until this function returns |
 
 **Be careful with motors and power stages.** While the program is paused, its
 control loops and protections stand still, but the hardware of the chip goes on:
@@ -193,7 +196,12 @@ A small dot marks the lines where a breakpoint can be; the others have no code. 
 program stops before it executes the line, and Resume goes on. The button above the
 code lists the breakpoints of all files.
 
-- A chip has only a few breakpoints, usually 6 on a Cortex-M4.
+- A chip has only a few breakpoints, usually 6 on a Cortex-M4. Step over and Step out
+  need a free one for a moment.
+- The program really runs during a step, together with its interrupts. If a called
+  function takes long, Pause stops it there.
+- A step ends after half a second in a line that waits in a loop, such as
+  `while (!ready);`.
 - After connecting, your breakpoints are off and shown as empty circles, so that an
   old one cannot stop a motor by surprise. Click one to turn it on, or use the list.
 - If the probe is unplugged, breakpoints can stay in the chip until the connection is

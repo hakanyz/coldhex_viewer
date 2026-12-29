@@ -43,8 +43,12 @@ namespace dcrsr {
 inline constexpr std::uint32_t Address = 0xE000EDF4;
 inline constexpr std::uint32_t DataAddress = 0xE000EDF8;
 
+inline constexpr std::uint32_t StackPointer = 13; // the one in use
+inline constexpr std::uint32_t LinkRegister = 14;
 // Where the program goes on.
 inline constexpr std::uint32_t ProgramCounter = 15;
+inline constexpr std::uint32_t ProgramStatus = 16;
+inline constexpr std::uint32_t ProcessStackPointer = 18;
 } // namespace dcrsr
 
 // Debug Exception and Monitor Control Register.
